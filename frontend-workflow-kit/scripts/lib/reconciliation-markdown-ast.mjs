@@ -514,12 +514,12 @@ function bulletSourceText(source, item) {
   return text + source.slice(cursor, last.end);
 }
 
-// A raw section's node array keeps only its original H2 (null for preamble),
+// A raw section and its node array keep only their original H2 (null for preamble),
 // not its tree or source body. Empty literal/formatted homes can otherwise be
 // indistinguishable after callers remove or reorder the mutable section list.
 const referenceSectionHeadings = new WeakMap();
-export function reconciliationReferenceSectionHeading(nodes) {
-  return referenceSectionHeadings.get(nodes);
+export function reconciliationReferenceSectionHeading(sectionOrNodes) {
+  return referenceSectionHeadings.get(sectionOrNodes);
 }
 
 function sectionOccurrences(source, tree, suppliedContext = null, { includeNodes = false, evidenceOnly = false } = {}) {
@@ -560,7 +560,7 @@ function sectionOccurrences(source, tree, suppliedContext = null, { includeNodes
       .filter(({ table }) => table !== null);
     const nodes = includeNodes ? current.nodes.map(({ node }) => node) : null;
     if (includeNodes) referenceSectionHeadings.set(nodes, current.heading);
-    occurrences.push({
+    const section = {
       title: current.title,
       slug: current.slug,
       text: source.slice(current.contentStart, current.contentEnd),
@@ -573,7 +573,9 @@ function sectionOccurrences(source, tree, suppliedContext = null, { includeNodes
         tableNodes: tables.map(({ node }) => node),
       } : {}),
       tables: tables.map(({ table }) => table),
-    });
+    };
+    if (includeNodes) referenceSectionHeadings.set(section, current.heading);
+    occurrences.push(section);
   };
 
   const rootChildren = tree.children || [];

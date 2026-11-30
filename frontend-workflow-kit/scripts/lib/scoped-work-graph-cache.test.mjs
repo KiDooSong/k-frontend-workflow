@@ -10,6 +10,7 @@ import { parseReconciliationReferenceView, sharedReconciliationReferenceView,
 import { copyScopedSelectionContext, scopedAuthoredView, scopedAuthoredSections, sharedScopedAuthoredSections } from './scoped-work-authored.mjs';
 import { resolveScopedContractGraph, resolveScopedCandidateGraph, scopedGraphSelectionRefs,
   scopedGraphSelectionSpans } from './scoped-work-graph.mjs';
+import { scopedUnknownHomes } from './scoped-work-uncertainty.mjs';
 
 const ID = 'CACHE-SCREEN', API = `artifact:${ID}#api-candidates`, UNKNOWN = `unknown:U-LATER@${ID}`;
 const columns = ['ID', 'Method', 'Path', 'Confidence', 'Gate', 'Tracking', 'Slice Paths', 'Notes'];
@@ -232,4 +233,130 @@ test('#360 duplicate current raw homes do not collapse shared physical tables in
   assert.throws(() => scopedGraphSelectionRefs(body, f.fm, selection, custom), /unsupported or malformed typed reference/);
   assert.deepEqual(scopedGraphSelectionRefs(body, f.fm, selection, canonical), [UNKNOWN]);
   assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), original);
+});
+
+test('#365 nodes-only Unknown copies retain one authored physical home in the public consumer', (t) => {
+  const body = `${bodyFor()}\n\n<!-- copied Unknown nodes -->`, f = fixture(t, body);
+  const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+  const rawHome = custom.sections.find((home) => home.slug === 'unknowns');
+  const original = sharedScopedAuthoredSections(body, 'unknowns', canonical);
+  assert.equal(scopedUnknownHomes(body, custom)[0].authored, true);
+  rawHome.nodes = structuredClone(rawHome.nodes);
+  const homes = scopedUnknownHomes(body, custom);
+  assert.deepEqual(homes.map(({ location, authored }) => [location.slug, authored, location.tables.length]),
+    [['unknowns', true, 1]], 'copied node identity must not erase authorship or add a raw duplicate');
+  assert.equal(homes[0].location.tables[0], rawHome.tables[0], 'the caller still owns the exact table DTO');
+  assert.deepEqual(homes[0].location.tableNodes[0].position, rawHome.tableNodes[0].position);
+  const selected = f.refs.contract(UNKNOWN).selection;
+  assert.equal(selected.cells[2], 'open');
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns', canonical), original);
+});
+
+test('#365 copied API nodes keep Tracking only while current table membership remains', (t) => {
+  const body = `${bodyFor()}\n\n<!-- copied API nodes -->`, f = fixture(t, body);
+  const selection = f.refs.contract(`${API}/chosen`).selection;
+  const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+  const rawHome = custom.sections.find((home) => home.slug === 'api-candidates');
+  const original = sharedScopedAuthoredSections(body, 'api candidates', canonical);
+  const read = (view) => scopedGraphSelectionRefs(body, f.fm, selection, view);
+  assert.deepEqual(read(custom), [UNKNOWN]);
+  rawHome.nodes = structuredClone(rawHome.nodes);
+  assert.deepEqual(read(custom), [UNKNOWN], 'same-home physical node copies preserve current Tracking membership');
+  rawHome.tableNodes.length = 0; rawHome.tables.length = 0;
+  assert.throws(() => read(custom), /unsupported or malformed typed reference: unknown:U-LATER/);
+  assert.deepEqual(read(canonical), [UNKNOWN]);
+  assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), original);
+});
+
+for (const alternative of ['another section', 'GENERATED']) {
+  test(`#365 copied API nodes cannot borrow identical Tracking cells from ${alternative}`, (t) => {
+    const otherTable = table(columns, [[alternative === 'GENERATED' ? 'display' : cells[0], ...cells.slice(1)]]);
+    const body = alternative === 'GENERATED'
+      ? `${bodyFor({ apiAfter: generated(otherTable) })}\n\n<!-- copied generated membership -->`
+      : `${bodyFor()}\n\n## Notes\n\n${otherTable}\n\n<!-- copied unrelated membership -->`;
+    const f = fixture(t, body), selection = f.refs.contract(`${API}/chosen`).selection;
+    const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+    const rawHome = custom.sections.find((home) => home.slug === 'api-candidates');
+    const other = alternative === 'GENERATED' ? rawHome : custom.sections.find((home) => home.slug === 'notes');
+    const index = alternative === 'GENERATED' ? 1 : 0;
+    const node = other.tableNodes[index], encoded = other.tables[index];
+    const original = sharedScopedAuthoredSections(body, 'api candidates', canonical);
+    assert.notDeepEqual(node.position, rawHome.tableNodes[0].position);
+    rawHome.nodes = structuredClone(rawHome.nodes);
+    rawHome.tableNodes = [node]; rawHome.tables = [encoded];
+    assert.throws(() => scopedGraphSelectionRefs(body, f.fm, selection, custom),
+      /unsupported or malformed typed reference: unknown:U-LATER/);
+    assert.deepEqual(scopedGraphSelectionRefs(body, f.fm, selection, canonical), [UNKNOWN]);
+    assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), original);
+  });
+}
+
+test('#365 copied nodes in duplicate current homes do not make API Tracking unambiguous', (t) => {
+  const body = `${bodyFor()}\n\n<!-- duplicate copied API home -->`, f = fixture(t, body);
+  const selection = f.refs.contract(`${API}/chosen`).selection;
+  const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+  const rawHome = custom.sections.find((home) => home.slug === 'api-candidates');
+  const original = sharedScopedAuthoredSections(body, 'api candidates', canonical);
+  custom.sections.push({ ...rawHome, title: 'Copied API home', slug: 'copied-api-home',
+    nodes: structuredClone(rawHome.nodes) });
+  assert.deepEqual(scopedAuthoredSections(body, 'api candidates', custom).map((home) => home.tables.length), [1, 1]);
+  assert.throws(() => scopedGraphSelectionRefs(body, f.fm, selection, custom),
+    /unsupported or malformed typed reference: unknown:U-LATER/);
+  assert.deepEqual(scopedGraphSelectionRefs(body, f.fm, selection, canonical), [UNKNOWN]);
+  assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), original);
+});
+
+test('#366 a self-replacing tree cannot certify stale local Tracking or replace a stable public prewarm', (t) => {
+  const body = `${bodyFor()}\n\n<!-- self-replacing tree Tracking -->`, f = fixture(t, body);
+  const selection = f.refs.contract(`${API}/chosen`).selection;
+  const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+  const original = sharedScopedAuthoredSections(body, 'api candidates', canonical);
+  const publicView = scopedAuthoredView(body, parseReconciliationReferenceView(body));
+  const publicTable = publicView.byName.get('api candidates')[0].tables[0];
+  publicTable.headers[0] = 'Caller ID'; publicTable.rows[0].ID = 'caller-edit';
+  const native = custom.tree, node = custom.sections.find((home) => home.slug === 'api-candidates').tableNodes[0];
+  const tree = { ...native };
+  let reads = 0;
+  Object.defineProperty(tree, 'children', { configurable: true, enumerable: true, get() {
+    reads += 1;
+    Object.defineProperty(tree, 'children', { configurable: true, enumerable: true, writable: true,
+      value: native.children.filter((child) => child !== node) });
+    return native.children;
+  } });
+  custom.tree = tree;
+  assert.equal(scopedAuthoredSections(body, 'api candidates', custom)[0].tables.length, 1,
+    'the first actual authored traversal reads the getter result');
+  assert.equal(tree.children.includes(node), false, 'the current tree no longer includes the API table');
+  assert.equal(scopedAuthoredView(body) === publicView, true, 'an unstable build must not replace a prior public view');
+  assert.equal(publicTable.headers[0], 'Caller ID');
+  assert.equal(publicTable.rows[0].ID, 'caller-edit');
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    assert.throws(() => scopedGraphSelectionRefs(body, f.fm, selection, custom),
+      /unsupported or malformed typed reference: unknown:U-LATER/,
+      'subsequent Tracking must use the current tree instead of the first getter result');
+  }
+  assert.equal(reads, 1, 'descriptor-only eligibility checks never execute the getter');
+  assert.deepEqual(scopedGraphSelectionRefs(body, f.fm, selection, canonical), [UNKNOWN]);
+  assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), original);
+});
+
+test('#366 a self-replacing nodes getter refreshes actual Unknown source classification', (t) => {
+  const body = `${bodyFor({ unknownBefore: 'Authored introduction.' })}\n\n<!-- self-replacing Unknown nodes -->`;
+  fixture(t, body);
+  const custom = parseReconciliationReferenceView(body), canonical = sharedReconciliationReferenceView(body);
+  const rawHome = custom.sections.find((home) => home.slug === 'unknowns'), nodes = rawHome.nodes;
+  const original = sharedScopedAuthoredSections(body, 'unknowns', canonical);
+  let reads = 0;
+  Object.defineProperty(rawHome, 'nodes', { configurable: true, enumerable: true, get() {
+    reads += 1;
+    Object.defineProperty(rawHome, 'nodes', { configurable: true, enumerable: true, writable: true, value: nodes });
+    return nodes.filter((node) => node.type !== 'table');
+  } });
+  assert.equal(scopedAuthoredSections(body, 'unknowns', custom)[0].tables.length, 0);
+  for (let repeat = 0; repeat < 2; repeat += 1) {
+    assert.deepEqual(scopedUnknownHomes(body, custom).map(({ location, authored }) => [authored, location.tables.length]),
+      [[true, 1]], 'the next current raw lookup must observe the restored authored table');
+  }
+  assert.equal(reads, 1);
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns', canonical), original);
 });

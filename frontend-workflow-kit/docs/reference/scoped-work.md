@@ -446,22 +446,36 @@ Malformed Decision relevance checks and internal selection-span or copied-H3
 coverage checks use the same private canonical syntax. These read-only checks
 preserve a caller's public authored view and its edits, including when no
 Decision row can be selected from the malformed section.
+
 An explicit mutable raw view's authored derivation uses its current ordered
 H2 section, node and table membership. Removing, replacing, adding or moving
 an H2 entry rebuilds its current homes; deleting an API home does not rename or
-remove surviving Unknowns and Notes. A removed section or table cannot supply
-its previous Tracking home. Original heading provenance and physical node
+remove surviving Unknowns and Notes. Original heading provenance and physical node
 positions keep literal/GENERATED filtering separate from that mutable list;
 duplicate current homes remain ambiguous even when they share a physical table.
-An intact deep copy can recover its native sources by matching the complete
-source structure. Empty-source candidates are indexed once by their exact title,
-slug and raw text; matching entries share a candidate set, and complete-clone
-membership uses that set without rescanning it for each entry.
-A partial copy of indistinguishable empty sections that loses
-that provenance is rejected instead of guessing a literal authoring home.
-Keep the original section node arrays when editing such a partial view.
+If only a section's `nodes` are copied, a table can reconnect to that entry's
+declared `tableNodes` by a unique node type and start/end offset match. Exact
+node identity still takes precedence. Owned GENERATED continuation entries
+participate under the same checks for physical source and literal authoring.
+The authored home retains the matched declared table node and table DTO;
+copying descendants does not replace that declared source. Matching cannot
+restore removed table membership or borrow another home's or GENERATED-only
+table to supply a Tracking home.
+
+An empty `nodes` array can retain its home through the parser's original section
+provenance. This fallback does not override the source of a replacement node
+array or its current nodes. A detached copy can recover a source through exact
+title, slug and raw text candidates, including an originally nonempty section
+whose nodes were cleared. Physical sources are indexed once; matching entries
+share a candidate set, and complete-clone membership uses that set without
+rescanning it for each entry. An intact deep copy can recover its native sources
+by matching the complete source structure. A detached partial copy whose empty
+sections remain indistinguishable is rejected instead of guessing a literal
+authoring home. Preserve the original parser section or node array when editing
+such a partial view.
 Native H3 fallback still follows the original tree, independently of the H2
 authoring-home list, as described under Artifact section references below.
+
 When raw structure is unchanged, edits made directly to the public authored
 view remain visible. Custom traversal, accessors or proxies bypass derived-view
 reuse, including inside an active public document scope. Eligibility checks do
@@ -472,6 +486,12 @@ only parser-owned deeply immutable native nodes skip that walk. A frozen custom
 wrapper alone does not certify its descendants. Shared table DTO edits remain
 visible without replacing a caller's authored edits. An unused table
 container does not become a required read merely to decide cache eligibility.
+A mutable raw build enters the cache only when snapshots of ordinary input
+structure taken before and after it match. The final snapshot follows any node
+walk needed for the cache budget. An input that was ineligible before the build
+cannot certify that result by replacing its own getter or iterator with ordinary data
+during the build. An unstable result is returned only for that call and does
+not replace an existing stable public prewarm.
 Immutable canonical views do not perform this mutable-input scan and keep their
 tree-keyed indexes.
 Equal-cell authored and GENERATED rows still retain distinct physical sources.

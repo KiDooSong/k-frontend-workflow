@@ -48,5 +48,7 @@ const result = { list: listProbe(), tree: treeProbe() };
 console.log(JSON.stringify(result));
 if (flag === '--check') {
   assert.deepEqual(result.list, { firstCount: 1, secondCount: 2, same: false, reads: 2 });
-  assert.deepEqual(result.tree, { before: 1, after: 0, afterRebuild: 0, reads: 5 });
+  // Each unstable build reads the tree once. Ineligible views are returned
+  // without a cache node-budget walk that would consume the getter again.
+  assert.deepEqual(result.tree, { before: 1, after: 0, afterRebuild: 0, reads: 3 });
 }

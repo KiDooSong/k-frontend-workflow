@@ -493,10 +493,10 @@ test('#364 a current raw tree children getter can remove an API table without re
     return nativeTree.children.filter((node) => includeTable || node !== api.tableNodes[0]);
   } };
   assert.equal(scopedAuthoredSections(body, 'api candidates', raw)[0].tables.length, 1);
-  assert.equal(reads, 2, 'initial authored traversal and the separate tree-size accounting each read once');
+  assert.equal(reads, 1, 'the actual authored traversal reads once; an ineligible build needs no cache-size accounting');
   includeTable = false;
   assert.equal(scopedAuthoredSections(body, 'api candidates', raw)[0].tables.length, 0);
-  assert.equal(reads, 3, 'the subsequent actual build reads once; eligibility contributes no access');
+  assert.equal(reads, 2, 'the subsequent actual build reads once; eligibility contributes no access');
   assert.equal(sharedScopedAuthoredSections(body, 'api candidates'), canonical);
   assert.equal(canonical[0].tables.length, 1);
 });
@@ -523,7 +523,8 @@ for (const kind of ['data', 'accessor', 'proxy']) test(`#364 nested position ${k
   offset += 1;
   if (kind === 'data') start.offset = offset;
   assert.equal(scopedAuthoredSections(body, 'api candidates', raw)[0].tables.length, 0);
-  if (kind !== 'data') assert.equal(reads, 8, 'eligibility must not add position accessor calls');
+  if (kind !== 'data') assert.equal(reads, 6,
+    'a mismatched physical key needs two reads and skips retained-range checks; eligibility adds no calls');
   assert.equal(probes, 0);
   assert.equal(sharedScopedAuthoredSections(body, 'api candidates'), canonical);
   assert.equal(canonical[0].tables.length, 1);
@@ -641,4 +642,252 @@ test('#364 child array constructor species is consumed only by each actual row s
     'each actual slice consumes constructor once; eligibility must neither call it nor hide its current result');
   assert.equal(sharedScopedAuthoredSections(body, 'api candidates'), canonical);
   assert.equal(canonical[0].tables.length, 1);
+});
+
+test('#365 copying only section nodes preserves its physical raw table node and DTO', () => {
+  const body = `## Unknowns\n\n${unknownTable}\n\n## Notes\n\nUnrelated notes.\n`;
+  const raw = parseReconciliationReferenceView(body), unknown = raw.sections[1];
+  const canonical = sharedScopedAuthoredSections(body, 'unknowns');
+  const originalNode = unknown.tableNodes[0], originalTable = unknown.tables[0];
+  assert.equal(scopedAuthoredSections(body, 'unknowns', raw)[0].tables.length, 1);
+  unknown.nodes = structuredClone(unknown.nodes);
+  assert.notEqual(unknown.nodes[0], originalNode);
+  assert.deepEqual(unknown.nodes[0].position, originalNode.position);
+  const home = scopedAuthoredSections(body, 'unknowns', raw)[0];
+  assert.deepEqual(home.tables, [originalTable]);
+  assert.equal(home.tables[0], originalTable, 'a node copy does not clone or replace the current raw table DTO');
+  assert.equal(home.tableNodes[0], originalNode, 'the matched raw member remains the source representative');
+  assert.equal(scopedSelectionUnknownAuthored(body, selected(body, originalNode.children[1]), raw), true);
+  unknown.tableNodes.length = 0; unknown.tables.length = 0;
+  assert.deepEqual(scopedAuthoredSections(body, 'unknowns', raw)[0].tables, [],
+    'physical matching cannot resurrect a table removed from the current raw membership');
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns'), canonical);
+  assert.equal(canonical[0].tables.length, 1);
+});
+
+test('#365 clearing nonempty Notes nodes preserves its source and unrelated Unknowns', () => {
+  const body = `## Unknowns\n\n${unknownTable}\n\n## Notes\n\nOriginal prose.\n\n- Original bullet.\n`;
+  const raw = parseReconciliationReferenceView(body), notes = raw.sections[2];
+  const canonical = sharedScopedAuthoredSections(body, 'unknowns');
+  const before = scopedAuthoredSections(body, 'notes', raw)[0], originalText = notes.text;
+  assert.ok(before.nodes.length > 0); assert.equal(before.bulletNodes.length, 1);
+  notes.nodes = [];
+  assert.equal(scopedAuthoredSections(body, 'unknowns', raw)[0].tables.length, 1);
+  const after = scopedAuthoredSections(body, 'notes', raw)[0];
+  assert.deepEqual({ title: after.title, slug: after.slug, name: after.name, text: after.text },
+    { title: 'Notes', slug: 'notes', name: 'notes', text: originalText });
+  assert.deepEqual(after.nodes, []); assert.deepEqual(after.bulletNodes, []); assert.deepEqual(after.tables, []);
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns'), canonical);
+});
+
+test('#365 copied equal-cell tables retain GENERATED and authored physical boundaries', () => {
+  const body = `## Unknowns\n\n<!-- GENERATED:START summary -->\n\n${unknownTable}\n\n` +
+    `<!-- GENERATED:END summary -->\n\n${unknownTable}\n`;
+  const raw = parseReconciliationReferenceView(body), unknown = raw.sections[1];
+  const [generatedNode, authoredNode] = unknown.tableNodes;
+  const canonical = sharedScopedAuthoredSections(body, 'unknowns');
+  unknown.nodes = structuredClone(unknown.nodes);
+  const home = scopedAuthoredSections(body, 'unknowns', raw)[0];
+  assert.equal(home.tables.length, 1);
+  assert.equal(home.tables[0], unknown.tables[1]);
+  assert.deepEqual(home.tableNodes[0].position, authoredNode.position);
+  assert.equal(scopedSelectionUnknownAuthored(body, selected(body, generatedNode.children[1]), raw), false);
+  assert.equal(scopedSelectionUnknownAuthored(body, selected(body, authoredNode.children[1]), raw), true);
+  unknown.tableNodes.splice(1, 1); unknown.tables.splice(1, 1);
+  assert.deepEqual(scopedAuthoredSections(body, 'unknowns', raw)[0].tables, [],
+    'an equal-cell generated table cannot supply the removed authored table');
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns'), canonical);
+  assert.equal(canonical[0].tables.length, 1);
+});
+
+test('#365 physical table matching stays within the current raw section membership', () => {
+  const body = `## Unknowns\n\n${unknownTable}\n\n## Other\n\n${unknownTable}\n`;
+  const raw = parseReconciliationReferenceView(body), unknown = raw.sections[1], other = raw.sections[2];
+  unknown.nodes = structuredClone(unknown.nodes);
+  unknown.tableNodes = other.tableNodes; unknown.tables = other.tables;
+  const homes = scopedAuthoredView(body, raw).byName;
+  assert.deepEqual(homes.get('unknowns')[0].tables, [],
+    'equal cells at another source position do not connect to this section\'s copied nodes');
+  assert.equal(homes.get('other')[0].tables.length, 1);
+});
+
+test('#365 exact table identity wins while a detached physical match must have one current source', () => {
+  const body = `## Unknowns\n\n${unknownTable}\n\n<!-- duplicate physical candidates -->\n`;
+  const raw = parseReconciliationReferenceView(body), unknown = raw.sections[1];
+  const originalNode = unknown.tableNodes[0], originalTable = unknown.tables[0];
+  const duplicateNode = structuredClone(originalNode), duplicateTable = structuredClone(originalTable);
+  unknown.tableNodes.push(duplicateNode); unknown.tables.push(duplicateTable);
+  const exact = scopedAuthoredSections(body, 'unknowns', raw)[0];
+  assert.deepEqual(exact.tableNodes, [originalNode]);
+  assert.equal(exact.tables[0], originalTable, 'an exact member is not displaced by another object at the same position');
+  unknown.nodes = structuredClone(unknown.nodes);
+  assert.throws(() => scopedAuthoredView(body, raw), /ambiguous/i,
+    'a detached selector cannot choose between distinct current members at the same physical table');
+  unknown.tableNodes.shift(); unknown.tables.shift();
+  const unique = scopedAuthoredSections(body, 'unknowns', raw)[0];
+  assert.equal(unique.tableNodes[0], duplicateNode); assert.equal(unique.tables[0], duplicateTable);
+});
+
+test('#365 original duplicate sections can clear nodes without losing their distinct source and current order', () => {
+  const body = `## Notes\n\nIdentical prose.\n\n## Notes\n\nIdentical prose.\n\n## Unknowns\n\n${unknownTable}\n`;
+  const raw = parseReconciliationReferenceView(body), [, first, second] = raw.sections;
+  assert.equal(first.text, second.text);
+  const before = scopedAuthoredSections(body, 'notes', raw);
+  const starts = before.map(({ start }) => start);
+  first.nodes = [];
+  const emptied = scopedAuthoredSections(body, 'notes', raw);
+  assert.deepEqual(emptied.map(({ start }) => start), starts);
+  assert.deepEqual(emptied[0].nodes, []); assert.deepEqual(emptied[1].nodes, second.nodes);
+  assert.equal(scopedAuthoredSections(body, 'unknowns', raw)[0].tables.length, 1);
+  raw.sections.push(...raw.sections.splice(1, 1));
+  const moved = scopedAuthoredSections(body, 'notes', raw);
+  assert.deepEqual(moved.map(({ start }) => start), [...starts].reverse());
+  assert.deepEqual(moved[0].nodes, second.nodes); assert.deepEqual(moved[1].nodes, []);
+});
+
+test('#365 a detached partial copy still rejects genuinely ambiguous cleared section sources', () => {
+  const body = `## Notes\n\nIdentical prose.\n\n## Notes\n\nIdentical prose.\n\n## Unknowns\n\n${unknownTable}\n`;
+  const raw = structuredClone(parseReconciliationReferenceView(body));
+  raw.sections[1].nodes = []; raw.sections.splice(2, 1);
+  assert.throws(() => scopedAuthoredView(body, raw), /unambiguous native source context/,
+    'matching title, slug and text cannot identify which of two original homes a detached empty entry represents');
+  assert.equal(sharedScopedAuthoredSections(body, 'notes').length, 2);
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns')[0].tables.length, 1);
+});
+
+test('#366 a self-replacing tree getter cannot retain its removed API table', () => {
+  const headers = ['ID', 'Method', 'Path', 'Confidence', 'Gate', 'Tracking', 'Slice Paths'];
+  const body = `## API Candidates\n\n${table(headers, [['chosen', 'GET', '/self-replacing', 'candidate',
+    'deferred', 'unknown:U-LATER', 'src/api/**']])}\n`;
+  const raw = parseReconciliationReferenceView(body), nativeTree = raw.tree, apiNode = raw.sections[1].tableNodes[0];
+  const canonical = sharedReconciliationReferenceView(body), canonicalHomes = sharedScopedAuthoredSections(body, 'api candidates', canonical);
+  const tree = { ...nativeTree }; let reads = 0;
+  Object.defineProperty(tree, 'children', { configurable: true, enumerable: true, get() {
+    reads += 1;
+    Object.defineProperty(tree, 'children', { configurable: true, enumerable: true, writable: true,
+      value: nativeTree.children.filter((node) => node !== apiNode) });
+    return nativeTree.children;
+  } });
+  raw.tree = tree;
+  const first = scopedAuthoredView(body, raw);
+  assert.equal(first.byName.get('api candidates')[0].tables.length, 1);
+  assert.equal(reads, 1, 'only the actual build invokes the getter before it replaces itself');
+  assert.equal(tree.children.includes(apiNode), false);
+  const current = scopedAuthoredView(body, raw);
+  assert.notEqual(current, first); assert.equal(current.byName.get('api candidates')[0].tables.length, 0);
+  current.byName.get('api candidates')[0].title = 'Edited stable public home';
+  assert.equal(scopedAuthoredView(body, raw), current, 'an ordinary structure can be reused after a stable rebuild');
+  assert.equal(reads, 1);
+  assert.equal(sharedScopedAuthoredSections(body, 'api candidates', canonical), canonicalHomes);
+});
+
+test('#366 a self-replacing section nodes getter uses its current membership on the next lookup', () => {
+  const body = `## Unknowns\n\nIntro.\n\n${unknownTable}\n`;
+  const raw = parseReconciliationReferenceView(body), unknown = raw.sections[1], full = unknown.nodes;
+  const tables = new Set(unknown.tableNodes), canonical = sharedScopedAuthoredSections(body, 'unknowns');
+  let reads = 0;
+  Object.defineProperty(unknown, 'nodes', { configurable: true, enumerable: true, get() {
+    reads += 1;
+    Object.defineProperty(unknown, 'nodes', { configurable: true, enumerable: true, writable: true, value: full });
+    return full.filter((node) => !tables.has(node));
+  } });
+  const first = scopedAuthoredView(body, raw);
+  assert.equal(first.byName.get('unknowns')[0].tables.length, 0, 'the first result uses the values the getter returned');
+  assert.equal(reads, 1);
+  const current = scopedAuthoredView(body, raw);
+  assert.notEqual(current, first); assert.equal(current.byName.get('unknowns')[0].tables.length, 1);
+  assert.equal(reads, 1, 'eligibility must not invoke a getter to discover its replacement');
+  current.byName.get('unknowns')[0].title = 'Edited stable public home';
+  assert.equal(scopedAuthoredView(body, raw), current);
+  assert.equal(sharedScopedAuthoredSections(body, 'unknowns'), canonical);
+});
+
+for (const kind of ['child getter', 'node proxy', 'child iterator']) {
+  test(`#366 a self-replacing ${kind} cannot certify the previous authored result`, () => {
+    const { body, raw, notes, original } = nestedRawList(`self-replacing ${kind}`);
+    const full = original.children, current = { ...original, children: full };
+    let reads = 0, probes = 0;
+    if (kind === 'child getter') {
+      const node = { ...original };
+      Object.defineProperty(node, 'children', { configurable: true, enumerable: true, get() {
+        reads += 1;
+        Object.defineProperty(node, 'children', { configurable: true, enumerable: true, writable: true, value: full });
+        return full.slice(0, 1);
+      } });
+      notes.nodes[0] = node;
+    }
+    if (kind === 'node proxy') notes.nodes[0] = new Proxy({ ...original }, {
+      get(target, key, receiver) {
+        if (key !== 'children') return Reflect.get(target, key, receiver);
+        reads += 1; notes.nodes[0] = current; return full.slice(0, 1);
+      },
+      getOwnPropertyDescriptor() { probes += 1; throw new Error('eligibility inspected a self-replacing proxy'); },
+      getPrototypeOf() { probes += 1; throw new Error('eligibility inspected a self-replacing proxy'); },
+    });
+    if (kind === 'child iterator') {
+      const children = [...full];
+      children[Symbol.iterator] = function* () { reads += 1; delete children[Symbol.iterator]; yield full[0]; };
+      notes.nodes[0] = { ...original, children };
+    }
+    const first = scopedAuthoredView(body, raw);
+    assert.deepEqual(first.byName.get('notes')[0].bulletNodes, [full[0]]);
+    assert.equal(reads, 1); assert.equal(probes, 0);
+    const second = scopedAuthoredView(body, raw);
+    assert.notEqual(second, first); assert.deepEqual(second.byName.get('notes')[0].bulletNodes, full);
+    assert.equal(reads, 1); assert.equal(probes, 0);
+    second.byName.get('notes')[0].title = 'Edited stable public home';
+    assert.equal(scopedAuthoredView(body, raw), second);
+  });
+}
+
+test('#366 an unstable build preserves the prior public prewarm through active and body-only lookups', () => {
+  const body = `## Unknowns\n\n${unknownTable}\n\n<!-- unstable cache admission -->\n`;
+  const raw = parseReconciliationReferenceView(body), stable = scopedAuthoredView(body, raw);
+  stable.byName.get('unknowns')[0].title = 'Edited stable public home';
+  const removedTree = { ...raw.tree, children: raw.tree.children.filter((node) => node.type !== 'table') };
+  const custom = { sections: raw.sections }; let reads = 0;
+  Object.defineProperty(custom, 'tree', { configurable: true, enumerable: true, get() {
+    reads += 1;
+    Object.defineProperty(custom, 'tree', { configurable: true, enumerable: true, writable: true, value: removedTree });
+    return raw.tree;
+  } });
+  withScopedDocumentSyntax(body, () => {
+    assert.equal(scopedAuthoredView(body), stable);
+    const first = scopedAuthoredView(body, custom);
+    assert.notEqual(first, stable); assert.equal(first.byName.get('unknowns')[0].tables.length, 1);
+    assert.equal(first.byName.get('unknowns')[0].title, 'Unknowns');
+    assert.equal(scopedAuthoredView(body), stable, 'the active public scope retains its prewarm');
+  });
+  assert.equal(reads, 1);
+  assert.equal(scopedAuthoredView(body), stable, 'the unstable result cannot replace the body cache after the scope ends');
+  assert.equal(scopedAuthoredView(body, raw), stable);
+  assert.equal(stable.byName.get('unknowns')[0].title, 'Edited stable public home');
+});
+
+test('#366 ordinary before and after snapshots must agree when native array work mutates captured metadata', () => {
+  const body = '## Notes\n\nOriginal prose for a mid-build metadata change.\n';
+  const raw = parseReconciliationReferenceView(body), notes = raw.sections[1];
+  const species = Object.getOwnPropertyDescriptor(Array, Symbol.species);
+  let calls = 0, first;
+  // A native map can consult the constructor after the section fields were
+  // captured. The callback restores itself, leaving ordinary data on both
+  // sides of the build; only comparing their values can reject stale admission.
+  Object.defineProperty(Array, Symbol.species, { configurable: true, get() {
+    calls += 1;
+    if (calls === 2) {
+      notes.title = 'Changed during build';
+      Object.defineProperty(Array, Symbol.species, species);
+    }
+    return Array;
+  } });
+  try { first = scopedAuthoredView(body, raw); }
+  finally { Object.defineProperty(Array, Symbol.species, species); }
+  assert.equal(calls, 2);
+  assert.equal(first.byName.get('notes')[0].title, 'Notes');
+  assert.equal(notes.title, 'Changed during build');
+  const current = scopedAuthoredView(body, raw);
+  assert.notEqual(current, first);
+  assert.equal(current.byName.get('notes')[0].title, 'Changed during build');
+  current.byName.get('notes')[0].title = 'Edited stable public home';
+  assert.equal(scopedAuthoredView(body, raw), current);
 });

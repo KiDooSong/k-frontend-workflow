@@ -1,5 +1,9 @@
 # Current Roadmap
 
+> 2026-11-30 #365–#366: raw section의 `nodes`만 복사해도 현재 home에 선언된 표의 유일한 물리 출처를 연결하고 원본 table node·DTO를 유지한다. 원본 section의 출처도 약하게 보존해 `nodes=[]`가 다른 절 조회를 깨뜨리지 않도록 한다. 실제 표 membership 삭제, 다른 절·GENERATED 영역 격리와 모호한 부분 복사본 거부는 유지한다.
+> custom raw의 작성 뷰는 구성 전과 node-budget 검사 후의 부작용 없는 구조 snapshot이 모두 같을 때만 캐시에 넣는다. 구성 중 자신을 교체하거나 입력을 바꾸는 접근자의 결과는 해당 호출에서만 사용하며, 기존 공개 편집 뷰는 덮어쓰지 않는다. 일반 stable raw의 편집 보존과 #363의 선형 후보 색인은 유지한다.
+> 재현: [raw 복사·구성 안정성](benchmarks/scoped-raw-stability.mjs), [배포본 검증 기록](temp/runs/scoped-raw-stability-365-366.md).
+
 > 2026-11-26 #363–#364: 같은 title/slug/text의 빈 H2 출처 후보를 한 번 색인해 공유하고 전체 복사본의 후보 소속도 상수 시간에 확인한다. 현재 섹션 순서·물리 출처·GENERATED 경계와 모호한 부분 복사본 거부는 유지한다.
 > custom raw의 실제 AST 자손·children·heading 값·위치도 descriptor 기반 캐시 비교에 포함한다. 중첩 getter/proxy는 적격성 검사에서 실행하지 않고 실제 구성 때 해석하며, 파서 소유의 깊은 불변 native node만 재탐색을 생략한다. 일반 raw/복사본의 공개 편집과 공유 표 DTO·정본 색인 identity를 유지한다.
 > 재현: [빈 H2 복사본 비용](benchmarks/scoped-raw-empty-clone.mjs), [중첩 raw getter](benchmarks/scoped-raw-nested.mjs), [배포본 검증 기록](temp/runs/scoped-raw-contracts-363-364.md).
