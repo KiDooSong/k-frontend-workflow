@@ -5,6 +5,11 @@
 > [scoped-work.md](../../../frontend-workflow-kit/docs/reference/scoped-work.md)다.
 > 공개 합성 fixture만 사용했으며 consumer 원문은 포함하지 않는다.
 
+> **2026-11-30 후속:** 이 기록의 검증은 `nodes`만 따로 복사하거나 비우는 경로와
+> 구성 중 자신을 일반 data property로 교체하는 getter를 포함하지 않았다.
+> 병합본 `ff286fa`에서 확인한 #365–#366과 보완 검증은
+> [후속 기록](scoped-raw-stability-365-366.md)에 남긴다. 아래 수치와 판정은 당시 실행 결과다.
+
 ## 판정과 비교 기준
 
 공개 [#363](https://github.com/KiDooSong/k-frontend-workflow/issues/363)은 **P2**,

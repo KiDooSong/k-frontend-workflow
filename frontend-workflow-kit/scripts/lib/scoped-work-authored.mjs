@@ -76,6 +76,7 @@ function rawSyntaxSnapshot(tree, entries) {
     for (const node of entry.nodes) pending.push(node);
     for (const node of entry.tableNodes) pending.push(node);
     if (entry.heading) pending.push(entry.heading);
+    if (entry.sectionHeading) pending.push(entry.sectionHeading);
   }
   const point = (value) => {
     snapshot.push(value);
@@ -124,11 +125,13 @@ function rawStructure(raw) {
     if (!plain(section)) return null;
     const title = data(section, 'title'), slug = data(section, 'slug'), text = data(section, 'text');
     if (text === absent && 'text' in section) return null;
+    if (typeof title !== 'string' || typeof slug !== 'string' ||
+        (text !== absent && text !== undefined && typeof text !== 'string')) return null;
     const rawNodes = data(section, 'nodes'), nodes = copySequence(rawNodes);
-    const heading = reconciliationReferenceSectionHeading(rawNodes);
+    const heading = reconciliationReferenceSectionHeading(rawNodes), sectionHeading = reconciliationReferenceSectionHeading(section);
     const tableNodes = copySequence(data(section, 'tableNodes')), tables = copySequence(data(section, 'tables'));
     if (title === absent || slug === absent || !nodes || !tableNodes || !tables) return null;
-    entries.push({ section, title, slug, text, heading, nodes, tableNodes, tables });
+    entries.push({ section, title, slug, text, heading, sectionHeading, nodes, tableNodes, tables });
   }
   const syntax = rawSyntaxSnapshot(tree, entries);
   return syntax === null ? null : { tree, sections, entries, syntax };
@@ -137,13 +140,15 @@ const sameSequence = (left, right) => left.length === right.length && left.every
 function rawStructureMatches(view, raw) {
   const prior = viewRawStructure.get(view);
   if (!prior) return false;
-  const current = rawStructure(raw);
-  return current !== null && prior.tree === current.tree && prior.sections === current.sections &&
+  return sameRawStructure(prior, rawStructure(raw));
+}
+function sameRawStructure(prior, current) {
+  return prior !== null && current !== null && prior.tree === current.tree && prior.sections === current.sections &&
     sameSequence(prior.syntax, current.syntax) &&
     prior.entries.length === current.entries.length && prior.entries.every((saved, index) => {
     const section = current.entries[index];
     return saved.section === section.section && saved.title === section.title && saved.slug === section.slug &&
-      saved.text === section.text && saved.heading === section.heading &&
+      saved.text === section.text && saved.heading === section.heading && saved.sectionHeading === section.sectionHeading &&
       sameSequence(saved.nodes, section.nodes) && sameSequence(saved.tableNodes, section.tableNodes) && sameSequence(saved.tables, section.tables);
   });
 }
@@ -211,9 +216,19 @@ function authoredView(body, raw) {
   // reparsed, rebuild our node/cell index against that exact current tree.
   if (cached && (!raw || (canonical ? cached.tree === raw.tree : rawStructureMatches(cached, raw)))) return cached;
   raw ??= parseReconciliationReferenceView(body);
+  const before = canonical ? null : rawStructure(raw);
   const view = buildAuthoredView(body, raw, canonical);
-  if (!canonical) viewRawStructure.set(view, rawStructure(raw));
-  views.set(body, view, { nodes: reconciliationTreeNodeCount(view.tree) });
+  // A custom getter/iterator can replace itself with ordinary data while the
+  // builder runs. Its later shape cannot certify the earlier returned value.
+  // Unstable results stay local to this call and preserve any stable prewarm.
+  if (canonical || before !== null) {
+    const nodes = reconciliationTreeNodeCount(view.tree);
+    const after = canonical ? null : rawStructure(raw);
+    if (canonical || sameRawStructure(before, after)) {
+      if (!canonical) viewRawStructure.set(view, after);
+      views.set(body, view, { nodes });
+    }
+  }
   return view;
 }
 
@@ -326,14 +341,13 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
     nativeHomes.set(node, current);
     physicalHomes.set(position(node), current);
   }
-  // Empty clones have no native nodes to identify a source. Index the exact
-  // title/slug/text once and share each candidate set, including constant-time
-  // membership when validating a complete clone. Repeated empty H2s must not
-  // allocate or scan the same N-candidate list for each of their N entries.
+  // Empty selections have no native nodes to identify a source. Index every
+  // exact title/slug/text once, including originally nonempty homes whose
+  // current nodes were cleared. Candidate sets and membership remain shared;
+  // repeated empty H2s never allocate or scan N candidates for each entry.
   const emptySources = new Map(), physicalTitles = new Set(), physicalSlugs = new Set();
   for (const home of physical) {
     physicalTitles.add(home.title); physicalSlugs.add(home.slug);
-    if (home.nodePositions.length) continue;
     if (!emptySources.has(home.title)) emptySources.set(home.title, new Map());
     const bySlug = emptySources.get(home.title);
     if (!bySlug.has(home.slug)) bySlug.set(home.slug, new Map());
@@ -352,6 +366,11 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
     if (!original) for (const node of nodes) {
       original = nativeHomes.get(node) || physicalHomes.get(position(node));
       if (original) break;
+    }
+    if (!original && nodes.length === 0) {
+      const sourceHeading = reconciliationReferenceSectionHeading(section);
+      original = sourceHeading === null ? physical[0] : sourceHeading === undefined ? null
+        : nativeHomes.get(sourceHeading) || physicalHomes.get(position(sourceHeading));
     }
     // A deep copy loses the weak heading identity. Its raw text can still
     // identify an empty source; labels alone cannot distinguish literal from
@@ -407,14 +426,43 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
       if (node.type === 'listItem') out.bulletNodes.push(node);
       for (const child of node.children || []) bullets(child);
     };
+    let tableSources = null;
+    const ambiguous = Symbol('ambiguous-table-source');
+    const tableSource = (node, key) => {
+      if (tables.has(node)) return node;
+      if (!key.startsWith('table:') || !tables.size) return null;
+      if (tableSources === null) {
+        tableSources = new Map();
+        for (const candidate of tables.keys()) {
+          const key = position(candidate);
+          tableSources.set(key, tableSources.has(key) ? ambiguous : candidate);
+        }
+      }
+      const candidate = tableSources.get(key);
+      if (candidate === ambiguous) {
+        throw new ScopedWorkContractError('SW-REF-SNAPSHOT: ambiguous custom table source at the same physical position');
+      }
+      return candidate || null;
+    };
     for (const node of nodes) {
       bullets(node);
-      const literal = literals.get(position(node));
-      if (tables.has(node) && retained(node) && home.name !== null &&
+      const key = position(node), literal = literals.get(key), physical = nativeHomes.get(node) || physicalHomes.get(key);
+      if (tables.size && (tables.has(node) || key.startsWith('table:')) &&
+          physical?.owner === home && retained(node) && home.name !== null &&
           home.name === literal?.name && last.get(home.name) === literal) {
-        out.tableNodes.push(node); out.tables.push(tables.get(node));
-        tableSections.set(node, home.name);
-        for (const row of node.children.slice(1)) tableSections.set(row, home.name);
+        const declared = tableSource(node, key);
+        if (!declared) continue;
+        // Keep the declared raw source/DTO so Unknown homes and Tracking share
+        // its identity, even when nodes alone were copied. No removed table or
+        // table in another current home can supply this local membership.
+        out.tableNodes.push(declared); out.tables.push(tables.get(declared));
+        tableSections.set(node, home.name); tableSections.set(declared, home.name);
+        const rows = node.children.slice(1);
+        for (const row of rows) tableSections.set(row, home.name);
+        if (declared !== node) {
+          const selectedRows = new Set(rows.map(position));
+          for (const row of declared.children.slice(1)) if (selectedRows.has(position(row))) tableSections.set(row, home.name);
+        }
       }
     }
     return out;
