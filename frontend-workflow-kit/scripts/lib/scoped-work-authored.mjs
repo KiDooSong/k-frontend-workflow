@@ -220,6 +220,10 @@ function canonicalAuthoredView(body, raw = null) {
   if (raw && canonicalViews.has(raw.tree)) return canonicalViews.get(raw.tree);
   const stableTraversal = ordinaryTraversal();
   raw ??= sharedReconciliationReferenceView(body);
+  // A prior public build may have restored global traversal while leaving this
+  // raw's custom arrays intact. Only its original shared-view certificate can
+  // admit a new canonical view and Unknown facts for the otherwise stable tree.
+  const certifiedRaw = isSharedReconciliationReferenceView(body, raw);
   if (!canonicalViews.has(raw.tree)) {
     const view = buildAuthoredView(body, raw, true);
     for (const section of view.sections) {
@@ -230,7 +234,7 @@ function canonicalAuthoredView(body, raw = null) {
     Object.freeze(view.sections);
     Object.freeze(view.tableSections); Object.freeze(view.byName);
     Object.freeze(view);
-    if (stableTraversal && ordinaryTraversal()) {
+    if (certifiedRaw && stableTraversal && ordinaryTraversal()) {
       publishCanonicalFacts(body, raw, view);
       canonicalViews.set(raw.tree, view);
     }

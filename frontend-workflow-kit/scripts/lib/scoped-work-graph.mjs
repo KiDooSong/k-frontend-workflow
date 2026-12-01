@@ -59,6 +59,13 @@ function walk(node, visit, omitNestedLists = false, root = true) {
 // Raw header and row keys per native table node. Trees are shared read-only per
 // source text (#265), so a table is encoded once instead of once per selected row.
 const tableKeys = new WeakMap();
+// A native table alone does not certify a row Map made by a custom constructor
+// or its value arrays. This capability is private to the direct lookup path.
+const directRowIndexes = new WeakSet();
+const rowLookupWork = { indexedRows: 0, flattenedRows: 0, probedTables: 0 };
+// Read-only work counters for cold and repeated row selections. Count actual
+// rows visited/copied, not elapsed time or a predicted input size.
+export function scopedGraphRowLookupStats() { return { ...rowLookupWork }; }
 function nativeTableKeys(body, node) {
   let entry = tableKeys.get(node);
   if (entry?.body !== body) {
@@ -73,15 +80,23 @@ function nativeRowsByKey(body, node) {
   const entry = nativeTableKeys(body, node);
   if (!entry.rows) {
     const cacheable = isImmutableReconciliationNode(node) && ordinaryArrayTraversal();
+    const direct = cacheable && ordinaryRowIndexTraversal();
     const rows = new Map();
     for (const row of node.children.slice(1)) {
+      rowLookupWork.indexedRows += 1;
       const key = scopeJson(splitRow(rawNode(body, row)));
       if (!rows.has(key)) rows.set(key, []);
       rows.get(key).push(row);
     }
-    if (cacheable && ordinaryArrayTraversal()) entry.rows = rows;
+    if (cacheable && ordinaryArrayTraversal()) {
+      entry.rows = rows;
+      if (direct && ordinaryRowIndexTraversal()) directRowIndexes.add(rows);
+    }
     return rows;
   }
+  // A later custom traversal may expose this private Map or its value arrays.
+  // Restoration cannot retroactively certify those potentially edited values.
+  if (!ordinaryRowIndexTraversal()) directRowIndexes.delete(entry.rows);
   return entry.rows;
 }
 // A section's native rows by raw header and cells, listed once per section and indexed once, so
@@ -93,11 +108,94 @@ function nativeSectionRows(body, section, canonical) {
     const cacheable = canonical && ordinaryArrayTraversal();
     entry = { body, list: section.tableNodes.flatMap((node) => {
       const { header } = nativeTableKeys(body, node);
-      return [...nativeRowsByKey(body, node)].flatMap(([key, rows]) => rows.map((row) => ({ key: `${header}\n${key}`, row })));
+      return [...nativeRowsByKey(body, node)].flatMap(([key, rows]) => rows.map((row) => {
+        rowLookupWork.flattenedRows += 1;
+        return { key: `${header}\n${key}`, row };
+      }));
     }) };
     if (cacheable && ordinaryArrayTraversal()) sectionRows.set(section, entry);
   }
   return scopedIndexedBy(entry.list, 'row', (item) => item.key);
+}
+
+// The general path spreads each row Map before indexing the section. Bypassing
+// that spread must not hide a custom Map iterator/next or key-method callback.
+const rowMap = Map;
+const rowMapIterator = Object.getOwnPropertyDescriptor(Map.prototype, Symbol.iterator)?.value;
+const rowMapGet = Object.getOwnPropertyDescriptor(Map.prototype, 'get')?.value;
+const rowMapHas = Object.getOwnPropertyDescriptor(Map.prototype, 'has')?.value;
+const rowMapSet = Object.getOwnPropertyDescriptor(Map.prototype, 'set')?.value;
+const rowMapIteratorPrototype = (() => {
+  if (!nativeMethod(rowMap, 'Map') || !nativeMethod(rowMapIterator, 'entries')) return null;
+  try { return Object.getPrototypeOf(Reflect.apply(rowMapIterator, new rowMap(), [])); }
+  catch { return null; }
+})();
+let rowMapIteratorNext = null;
+function ordinaryRowMapTraversal() {
+  if (Map !== rowMap || !rowMapIteratorPrototype ||
+      Object.getOwnPropertyDescriptor(Map.prototype, Symbol.iterator)?.value !== rowMapIterator ||
+      !nativeMethod(rowMapGet, 'get') || Object.getOwnPropertyDescriptor(Map.prototype, 'get')?.value !== rowMapGet ||
+      !nativeMethod(rowMapHas, 'has') || Object.getOwnPropertyDescriptor(Map.prototype, 'has')?.value !== rowMapHas ||
+      !nativeMethod(rowMapSet, 'set') || Object.getOwnPropertyDescriptor(Map.prototype, 'set')?.value !== rowMapSet) return false;
+  const next = Object.getOwnPropertyDescriptor(rowMapIteratorPrototype, 'next')?.value;
+  if (rowMapIteratorNext === null && nativeMethod(next, 'next')) rowMapIteratorNext = next;
+  return rowMapIteratorNext !== null && next === rowMapIteratorNext;
+}
+const rowArrayPush = Object.getOwnPropertyDescriptor(Array.prototype, 'push')?.value;
+function ordinaryRowIndexTraversal() {
+  // The row Map's values are made with push. A self-restoring replacement can
+  // leave custom arrays behind even when every Map method was ordinary.
+  return ordinaryArrayTraversal() && ordinaryRowMapTraversal() && nativeMethod(rowArrayPush, 'push') &&
+    Object.getOwnPropertyDescriptor(Array.prototype, 'push')?.value === rowArrayPush;
+}
+
+// Public containers are mutable; their certified native tables are not. Read
+// current membership on every selection and reuse only each table's row index.
+// Eligibility must not execute caller getters/traps or change custom traversal.
+const plainRowInput = (value) => value !== null && typeof value === 'object' && !types.isProxy(value) &&
+  (Object.getPrototypeOf(value) === Object.prototype || Object.getPrototypeOf(value) === null);
+function ordinaryRowArray(value, accepts) {
+  if (types.isProxy(value) || !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return false;
+  const length = Object.getOwnPropertyDescriptor(value, 'length').value;
+  // No own iterator/method/constructor hooks, inherited slots, or sparse holes.
+  if (Reflect.ownKeys(value).length !== length + 1) return false;
+  for (let index = 0; index < length; index += 1) {
+    const member = Object.getOwnPropertyDescriptor(value, index);
+    if (!member || !Object.hasOwn(member, 'value') || !accepts(member.value)) return false;
+  }
+  return true;
+}
+function publicNativeRowMatches(body, section, selection) {
+  if (!ordinaryRowIndexTraversal() || !plainRowInput(section) || !plainRowInput(selection)) return null;
+  const tables = Object.getOwnPropertyDescriptor(section, 'tableNodes');
+  const headers = Object.getOwnPropertyDescriptor(selection, 'headers');
+  const cells = Object.getOwnPropertyDescriptor(selection, 'cells');
+  if (!tables || !Object.hasOwn(tables, 'value') || !headers || !Object.hasOwn(headers, 'value') ||
+      !cells || !Object.hasOwn(cells, 'value')) return null;
+  // A selector getter could mutate table membership. Such selectors keep the
+  // existing aggregate-before-key evaluation order on the general path below.
+  const string = (value) => typeof value === 'string';
+  if (!ordinaryRowArray(tables.value, isImmutableReconciliationNode) ||
+      !ordinaryRowArray(headers.value, string) || !ordinaryRowArray(cells.value, string)) return null;
+  const indexes = [];
+  for (let index = 0; index < tables.value.length; index += 1) {
+    const table = tables.value[index];
+    // Preserve validation of every current table, including differently headed
+    // tables, before validating the selection key. Retain only O(T) index refs.
+    const { header } = nativeTableKeys(body, table), rows = nativeRowsByKey(body, table);
+    if (!directRowIndexes.has(rows)) return null;
+    indexes.push({ header, rows });
+  }
+  const headerKey = scopeJson(headers.value), cellsKey = scopeJson(cells.value), matches = [];
+  for (let index = 0; index < indexes.length; index += 1) {
+    const table = indexes[index];
+    rowLookupWork.probedTables += 1;
+    if (table.header !== headerKey) continue;
+    const rows = table.rows.get(cellsKey) || [];
+    // Repeated membership and equal rows in different tables remain ambiguous.
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) matches.push(rows[rowIndex]);
+  }
+  return matches;
 }
 function selectedNodes(view, selection, body) {
   const remembered = scopedSelectionNodes(body, selection);
@@ -130,8 +228,9 @@ function selectedNodes(view, selection, body) {
   if (selection.type !== 'row' && selection.bullet_index == null) return nodes;
   if (selection.type === 'row') {
     // Never reintroduce native tables rejected by the canonical resolver.
-    const matches = (nativeSectionRows(body, sections[0], canonical).get(`${scopeJson(selection.headers)}\n${scopeJson(selection.cells)}`) || [])
-      .map((item) => item.row);
+    const matches = (canonical ? null : publicNativeRowMatches(body, sections[0], selection)) ??
+      (nativeSectionRows(body, sections[0], canonical).get(`${scopeJson(selection.headers)}\n${scopeJson(selection.cells)}`) || [])
+        .map((item) => item.row);
     if (matches.length !== 1) fail('selected raw row is missing or ambiguous in its native AST');
     rememberScopedSelection(selection, body, matches);
     return matches;

@@ -503,7 +503,7 @@ walk needed for the cache budget. An input that was ineligible before the build
 cannot certify that result by replacing its own getter or iterator with ordinary data
 during the build. An unstable result is returned only for that call and does
 not replace an existing stable public prewarm.
-Native `map` and `slice` also consume the inherited Array constructor and species
+Native `map`, `slice` and `flatMap` also consume the inherited Array constructor and species
 getter. Cache eligibility checks those descriptors without executing them; a
 custom species result is consumed by the actual build but cannot certify reuse.
 Restoring the native protocol allows a fresh stable view to preserve public edits
@@ -516,9 +516,13 @@ or retain the result for a later ordinary call. Stable trees and raw views that
 already exist remain reusable. This keeps recovery independent of whether syntax
 was prewarmed before the custom protocol was installed.
 
-Immutable canonical inputs skip the mutable-input scan. Their cold builds still
-require stable ordinary array traversal before publishing an authored cache or
-Unknown row facts. Unstable public or canonical results are not pinned by an active
+Immutable canonical inputs skip the mutable-input scan. Cold private canonical
+builds still require a certified shared raw input and stable ordinary array
+traversal before publishing their authored cache or Unknown row facts. Restoring
+the global protocol during a public build does not certify custom arrays already
+stored in its raw input. A subsequent canonical builder may interpret that input
+for the current call, but must skip publication; the next ordinary call acquires
+certified raw syntax and rebuilds normally. Unstable public or canonical results are not pinned by an active
 scope after the protocol is restored. Each native tree's row facts are published
 once from a stable build, before exposing its mutable public view. Graph table,
 row, reference-definition and Tracking indexes use the same traversal checks
@@ -526,6 +530,24 @@ and publish only after successful construction. Table/definition indexes require
 parser-certified immutable nodes, and section row indexes require canonical
 sections. A mutable custom table's current header or row membership is interpreted
 afresh, so a warm graph lookup agrees with a fresh lookup after those inputs change.
+An ordinary public raw container may still reuse each parser-certified immutable
+table's own row index. It reads the current table membership at every selection,
+prepares every table's header and row index before validating the selector, then
+looks up only the selected row key in matching tables. Normalization errors in
+differently headed tables retain their existing behavior and order. It does not
+rebuild a whole-section row index for each fresh selection. For one native table
+with N rows, a complete N-row sweep costs one row-index build plus N key lookups;
+with T current tables, each selection still checks T memberships. Repeated table
+membership and equal rows across tables remain ambiguous. Mutable nodes, proxy
+or accessor containers, custom Array/Map traversal or Map key methods, and accessor selectors retain the general
+interpretation path, including its membership-before-selector evaluation order.
+Direct access also requires the row index itself to have been built under ordinary
+Array and Map protocols, including the `push` that creates row-value arrays.
+A constructor or method that restores the global protocol while leaving
+custom methods or value arrays behind cannot certify that index. A later custom
+traversal revokes direct-access eligibility because it may expose those private
+values; restoring the globals does not requalify the retained index. Its general
+lookup behavior is preserved without rescanning ordinary native tables.
 The graph also reads an explicit custom raw section list afresh; adding, deleting
 or renaming its entries cannot reuse a previous section-identity index. Shared
 canonical sections keep their indexed lookup. This includes stable empty Tracking indexes; active

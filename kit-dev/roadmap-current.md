@@ -1,5 +1,9 @@
 # Current Roadmap
 
+> 2026-12-01 PR #369 후속: 정상 public raw의 새 행 selection은 현재 table membership를 확인하면서 파서 인증 table node의 행 색인을 직접 재사용한다. N행 단일 표의 전체 조회에서 section 행 재구성을 반복하지 않으며, 표 추가·삭제·교체와 중복 모호성은 유지한다. 현재 모든 표의 normalization을 selector보다 먼저 검사하고, getter·Proxy·custom Array/Map 순회는 기존 해석 경로를 따른다.
+> private canonical authored 구성은 전후 전역 순회 조건뿐 아니라 전달받은 raw의 shared 인증도 요구한다. public 구성 도중 species가 복원되어도 앞서 만든 미인증 raw를 canonical view·Unknown facts에 게시하지 않는다. 공통 순회 확인에는 실제 사용되는 `flatMap`도 포함한다.
+> 재현과 독립 리뷰: [public 행 비용·canonical raw 인증](temp/runs/scoped-public-rows-and-canonical-provenance-369.md).
+
 > 2026-12-01 #368: 작성 home에 합쳐지는 GENERATED 연속 항목도 각 node의 공급 entry를 유지한다. 표 선언은 해당 entry 안에서만 연결하며, 원본·복사 node 모두 다른 entry로 옮긴 선언을 빌리지 않는다. 같은 node의 상충 DTO 선언과 출처가 없는 기존 label의 빈 부분 복사본은 명시 오류로 처리한다.
 > Array constructor/species의 적격성도 실행 없는 descriptor 검사에 포함한다. 완전히 cold인 parser·shared raw부터 public/canonical/active view, Unknown 행 판정과 graph 색인까지 안정성 확인과 정상 구성 뒤에만 저장한다. graph의 표·참조 정의 색인은 파서가 인증한 불변 노드로, 절별 행 색인은 정본 절로 제한해 mutable raw의 현재 헤더·행 변경을 반영한다. reference resolver의 공유 표 encoding·행 색인과 resolver 내부 캐시에도 같은 조건을 적용한다. 일반 캐시 hit와 비어 있는 정상 Tracking 색인 재사용, #365–#366의 복사·비움·공개 편집 보존은 유지한다.
 > 재현과 리뷰: [entry·배열 생성 계약 검증](temp/runs/scoped-raw-entry-contracts-368.md).

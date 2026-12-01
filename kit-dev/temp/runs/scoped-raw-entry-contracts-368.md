@@ -4,6 +4,11 @@
 > [roadmap-current.md](../../roadmap-current.md)와
 > [scoped-work.md](../../../frontend-workflow-kit/docs/reference/scoped-work.md)다.
 > 공개 합성 fixture만 사용했으며 consumer 원문은 포함하지 않는다.
+>
+> **후속 검증:** 이 기록의 `b732582` 이후 외부 리뷰에서 public raw 행 조회의 P2
+> 성능 회귀와 self-restoring species의 P3 canonical 인증 누락을 확인했다.
+> 당시 테스트 통과와 독립 리뷰 결과는 이 두 반례의 부재를 보장하지 않았다.
+> 수정 및 확장 검증은 [PR #369 후속 기록](scoped-public-rows-and-canonical-provenance-369.md)을 따른다.
 
 ## 범위와 기준
 

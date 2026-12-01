@@ -13,6 +13,7 @@ const nativeMethod = (value, name) => typeof value === 'function' && !types.isPr
   Reflect.apply(functionSource, value, []) === `function ${name}() { [native code] }`;
 const arrayValues = data(Array.prototype, 'values'), arrayForEach = data(Array.prototype, 'forEach');
 const arrayMap = data(Array.prototype, 'map'), arraySlice = data(Array.prototype, 'slice');
+const arrayFlatMap = data(Array.prototype, 'flatMap');
 const arrayConstructor = Array;
 let arraySpecies = null;
 const iteratorPrototype = (() => {
@@ -22,7 +23,7 @@ const iteratorPrototype = (() => {
 })();
 let iteratorNext = null;
 export function ordinaryArrayTraversal() {
-  // Native map/slice also consume inherited constructor/species. A custom
+  // Native map/slice/flatMap also consume inherited constructor/species. A custom
   // result can change later iteration without changing any raw descriptor.
   // Inspect the getter itself; eligibility must never call it or a constructor.
   if (!nativeMethod(arrayConstructor, 'Array') || Array !== arrayConstructor ||
@@ -33,7 +34,8 @@ export function ordinaryArrayTraversal() {
   if (!iteratorPrototype || data(Array.prototype, Symbol.iterator) !== arrayValues ||
       !nativeMethod(arrayForEach, 'forEach') || data(Array.prototype, 'forEach') !== arrayForEach ||
       !nativeMethod(arrayMap, 'map') || data(Array.prototype, 'map') !== arrayMap ||
-      !nativeMethod(arraySlice, 'slice') || data(Array.prototype, 'slice') !== arraySlice) return false;
+      !nativeMethod(arraySlice, 'slice') || data(Array.prototype, 'slice') !== arraySlice ||
+      !nativeMethod(arrayFlatMap, 'flatMap') || data(Array.prototype, 'flatMap') !== arrayFlatMap) return false;
   const next = data(iteratorPrototype, 'next');
   if (iteratorNext === null && nativeMethod(next, 'next')) iteratorNext = next;
   return iteratorNext !== null && next === iteratorNext;
