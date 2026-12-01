@@ -1,5 +1,9 @@
 # Current Roadmap
 
+> 2026-12-01 #368: 작성 home에 합쳐지는 GENERATED 연속 항목도 각 node의 공급 entry를 유지한다. 표 선언은 해당 entry 안에서만 연결하며, 원본·복사 node 모두 다른 entry로 옮긴 선언을 빌리지 않는다. 같은 node의 상충 DTO 선언과 출처가 없는 기존 label의 빈 부분 복사본은 명시 오류로 처리한다.
+> Array constructor/species의 적격성도 실행 없는 descriptor 검사에 포함한다. 완전히 cold인 parser·shared raw부터 public/canonical/active view, Unknown 행 판정과 graph 색인까지 안정성 확인과 정상 구성 뒤에만 저장한다. graph의 표·참조 정의 색인은 파서가 인증한 불변 노드로, 절별 행 색인은 정본 절로 제한해 mutable raw의 현재 헤더·행 변경을 반영한다. reference resolver의 공유 표 encoding·행 색인과 resolver 내부 캐시에도 같은 조건을 적용한다. 일반 캐시 hit와 비어 있는 정상 Tracking 색인 재사용, #365–#366의 복사·비움·공개 편집 보존은 유지한다.
+> 재현과 리뷰: [entry·배열 생성 계약 검증](temp/runs/scoped-raw-entry-contracts-368.md).
+
 > 2026-11-30 #365–#366: raw section의 `nodes`만 복사해도 현재 home에 선언된 표의 유일한 물리 출처를 연결하고 원본 table node·DTO를 유지한다. 원본 section의 출처도 약하게 보존해 `nodes=[]`가 다른 절 조회를 깨뜨리지 않도록 한다. 실제 표 membership 삭제, 다른 절·GENERATED 영역 격리와 모호한 부분 복사본 거부는 유지한다.
 > custom raw의 작성 뷰는 구성 전과 node-budget 검사 후의 부작용 없는 구조 snapshot이 모두 같을 때만 캐시에 넣는다. 구성 중 자신을 교체하거나 입력을 바꾸는 접근자의 결과는 해당 호출에서만 사용하며, 기존 공개 편집 뷰는 덮어쓰지 않는다. 일반 stable raw의 편집 보존과 #363의 선형 후보 색인은 유지한다.
 > 재현: [raw 복사·구성 안정성](benchmarks/scoped-raw-stability.mjs), [배포본 검증 기록](temp/runs/scoped-raw-stability-365-366.md).

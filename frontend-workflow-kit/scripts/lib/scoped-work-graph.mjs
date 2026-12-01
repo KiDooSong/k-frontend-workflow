@@ -3,6 +3,7 @@
 // eventual basis builder must add every owner/unit/decision/host and project
 // metadata explicitly; hashing this raw evidence graph is NOT scope-basis-v1.
 import { types } from 'node:util';
+import { ordinaryArrayTraversal, reuseStableSyntax } from './syntax-traversal.mjs';
 import { splitFrontmatter } from './util.mjs';
 import { splitRow, hasHeader, apiCandidateColumns, parseApiCandidateTracking } from './spec.mjs';
 import { canonicalRepositoryPath, createCanonicalRepositoryPathResolver } from './artifact-path.mjs';
@@ -11,7 +12,7 @@ import { decodeGitUtf8 } from './visual-refresh-git-objects.mjs';
 import { parseInputEvidenceRef } from './provenance.mjs';
 import { resolveArtifact } from './reconciliation-target-index.mjs';
 import { parseReconciliationReferenceView, sharedReconciliationReferenceView, isSharedReconciliationReferenceView,
-  reconciliationReferenceLabel } from './reconciliation-markdown-ast.mjs';
+  reconciliationReferenceLabel, isImmutableReconciliationNode } from './reconciliation-markdown-ast.mjs';
 import { createCanonicalScopedReferenceResolver as createScopedReferenceResolver, parseScopedTargetRef, scopedSectionsBySlug, scopedIndexedBy,
   scopedReferenceResolverView } from './scoped-work-refs.mjs';
 import { createScopedSourceResolver, scopedSourceResolverView } from './scoped-work-sources.mjs';
@@ -61,36 +62,40 @@ const tableKeys = new WeakMap();
 function nativeTableKeys(body, node) {
   let entry = tableKeys.get(node);
   if (entry?.body !== body) {
+    const cacheable = isImmutableReconciliationNode(node) && ordinaryArrayTraversal();
     const headers = splitRow(rawNode(body, node.children[0]));
     entry = { body, headers, header: scopeJson(headers), rows: null };
-    tableKeys.set(node, entry);
+    if (cacheable && ordinaryArrayTraversal()) tableKeys.set(node, entry);
   }
   return entry;
 }
 function nativeRowsByKey(body, node) {
   const entry = nativeTableKeys(body, node);
   if (!entry.rows) {
+    const cacheable = isImmutableReconciliationNode(node) && ordinaryArrayTraversal();
     const rows = new Map();
     for (const row of node.children.slice(1)) {
       const key = scopeJson(splitRow(rawNode(body, row)));
       if (!rows.has(key)) rows.set(key, []);
       rows.get(key).push(row);
     }
-    entry.rows = rows;
+    if (cacheable && ordinaryArrayTraversal()) entry.rows = rows;
+    return rows;
   }
   return entry.rows;
 }
 // A section's native rows by raw header and cells, listed once per section and indexed once, so
 // selecting every row of a section whose tables are many, or repeat a header, stays linear (#275).
 const sectionRows = new WeakMap();
-function nativeSectionRows(body, section) {
-  let entry = sectionRows.get(section);
+function nativeSectionRows(body, section, canonical) {
+  let entry = canonical ? sectionRows.get(section) : null;
   if (entry?.body !== body) {
+    const cacheable = canonical && ordinaryArrayTraversal();
     entry = { body, list: section.tableNodes.flatMap((node) => {
       const { header } = nativeTableKeys(body, node);
       return [...nativeRowsByKey(body, node)].flatMap(([key, rows]) => rows.map((row) => ({ key: `${header}\n${key}`, row })));
     }) };
-    sectionRows.set(section, entry);
+    if (cacheable && ordinaryArrayTraversal()) sectionRows.set(section, entry);
   }
   return scopedIndexedBy(entry.list, 'row', (item) => item.key);
 }
@@ -102,7 +107,17 @@ function selectedNodes(view, selection, body) {
     ? sharedScopedAuthoredSections(body, selection.section === 'api-candidates' ? 'api candidates' : 'unknowns', view) : [];
   if (selection.section === 'unknowns' && !authored.some((home) => home.tables.some((table) =>
     ['ID', 'Question'].every((header) => hasHeader(table.headers, header))))) authored = [];
-  let sections = authored.length ? authored : scopedSectionsBySlug(view.sections, selection.section);
+  const canonical = isSharedReconciliationReferenceView(body, view);
+  let sections = authored;
+  if (!sections.length) {
+    if (canonical) sections = scopedSectionsBySlug(view.sections, selection.section);
+    else {
+      // Explicit raw lists remain editable even when their array identity stays
+      // the same. Only certified shared sections may use the identity index.
+      sections = [];
+      for (const section of view.sections) if (section.slug === selection.section) sections.push(section);
+    }
+  }
   if (!sections.length && selection.type === 'section' && selection.bullet_index == null) {
     sections = scopedAuthoredSubsections(body, selection.section, view);
     if (sections.length === 1 && selection.content !== sections[0].text.replace(/\r\n|\r/g, '\n')) {
@@ -115,7 +130,7 @@ function selectedNodes(view, selection, body) {
   if (selection.type !== 'row' && selection.bullet_index == null) return nodes;
   if (selection.type === 'row') {
     // Never reintroduce native tables rejected by the canonical resolver.
-    const matches = (nativeSectionRows(body, sections[0]).get(`${scopeJson(selection.headers)}\n${scopeJson(selection.cells)}`) || [])
+    const matches = (nativeSectionRows(body, sections[0], canonical).get(`${scopeJson(selection.headers)}\n${scopeJson(selection.cells)}`) || [])
       .map((item) => item.row);
     if (matches.length !== 1) fail('selected raw row is missing or ambiguous in its native AST');
     rememberScopedSelection(selection, body, matches);
@@ -133,17 +148,18 @@ function selectedNodes(view, selection, body) {
 // rows of a document through the same view (#275).
 const viewDefinitions = new WeakMap();
 function definitionsOf(view) {
-  if (!viewDefinitions.has(view)) {
-    const definitions = new Map();
-    walk(view.tree, (node) => {
-      if (node.type !== 'definition') return;
-      const key = reconciliationReferenceLabel(node.label ?? node.identifier);
-      if (!definitions.has(key)) definitions.set(key, []);
-      definitions.get(key).push(node);
-    });
-    viewDefinitions.set(view, definitions);
-  }
-  return viewDefinitions.get(view);
+  const tree = view.tree;
+  if (viewDefinitions.has(tree)) return viewDefinitions.get(tree);
+  const cacheable = isImmutableReconciliationNode(tree) && ordinaryArrayTraversal();
+  const definitions = new Map();
+  walk(tree, (node) => {
+    if (node.type !== 'definition') return;
+    const key = reconciliationReferenceLabel(node.label ?? node.identifier);
+    if (!definitions.has(key)) definitions.set(key, []);
+    definitions.get(key).push(node);
+  });
+  if (cacheable && ordinaryArrayTraversal()) viewDefinitions.set(tree, definitions);
+  return definitions;
 }
 
 // Index only canonical API table cells. The tree is shared by equal bodies from
@@ -160,16 +176,22 @@ function localApiTrackingCells(body, view) {
   // custom authored views remain mutable even when they share that native tree.
   const canonical = isSharedReconciliationReferenceView(body, view);
   if (canonical && apiTrackingCells.has(view.tree)) return apiTrackingCells.get(view.tree);
+  const cacheable = canonical && ordinaryArrayTraversal();
   const cells = new Map();
-  if (canonical) apiTrackingCells.set(view.tree, cells);
+  // An incomplete or custom traversal must not publish a partial/empty index.
+  // Stable empty indexes still cache: active rows need no Tracking shorthand.
+  const complete = () => {
+    if (cacheable && ordinaryArrayTraversal()) apiTrackingCells.set(view.tree, cells);
+    return cells;
+  };
   const sections = sharedScopedAuthoredSections(body, 'api candidates', view);
-  if (sections.length !== 1) return cells;
+  if (sections.length !== 1) return complete();
   const tables = sections[0].tableNodes.map((node) => ({ node,
     columns: apiCandidateColumns(nativeTableKeys(body, node).headers),
   })).filter(({ columns }) => columns.some(({ indexes }) => indexes.length > 0));
-  if (tables.length !== 1) return cells;
+  if (tables.length !== 1) return complete();
   const [{ node: table, columns }] = tables;
-  if (columns.some(({ indexes }) => indexes.length !== 1)) return cells;
+  if (columns.some(({ indexes }) => indexes.length !== 1)) return complete();
   const gateIndex = columns.find(({ name }) => name === 'Gate').indexes[0];
   const trackingIndex = columns.find(({ name }) => name === 'Tracking').indexes[0];
   const width = nativeTableKeys(body, table).headers.length;
@@ -190,7 +212,7 @@ function localApiTrackingCells(body, view) {
     const span = trackingCellSpan(cell);
     if (tracking?.kind === 'unknown' && span !== null) cells.set(span, tracking.id);
   }
-  return cells;
+  return complete();
 }
 
 function dependencies(body, view, nodes, omitNestedLists, metadata = {}) {
@@ -654,7 +676,7 @@ export function createScopedGraphSelectionSpanResolver() {
     // Resolve again even on a hit: a copied/replaced selection must retain its
     // actual source body, and callers can mutate a context's node array.
     const nodes = selectedNodes(view, selection, body), omitNestedLists = input && selection.bullet_index != null;
-    if (!ordinaryArray(nodes)) return nativeSelectionSpans(nodes, omitNestedLists);
+    if (!ordinaryArrayTraversal() || !ordinaryArray(nodes)) return nativeSelectionSpans(nodes, omitNestedLists);
     for (let index = 0; index < nodes.length; index += 1) {
       if (!frozen(data(nodes, String(index)))) return nativeSelectionSpans(nodes, omitNestedLists);
     }
@@ -668,10 +690,8 @@ export function createScopedGraphSelectionSpanResolver() {
       cached = { body, modes: new Map() };
       sequence.cached = cached;
     }
-    if (!cached.modes.has(omitNestedLists)) {
-      cached.modes.set(omitNestedLists, Object.freeze(nativeSelectionSpans(nodes, omitNestedLists).map(Object.freeze)));
-    }
-    return cached.modes.get(omitNestedLists);
+    return reuseStableSyntax(cached.modes, omitNestedLists, () =>
+      Object.freeze(nativeSelectionSpans(nodes, omitNestedLists).map(Object.freeze)));
   };
 }
 
@@ -690,8 +710,9 @@ export function scopedGraphApiRowContext(body, candidate) {
 export function createScopedGraphApiRowContextResolver(body) {
   let view;
   return (candidate) => {
-    view ??= sharedReconciliationReferenceView(body);
-    return apiRowContext(body, candidate, view);
+    const current = view || sharedReconciliationReferenceView(body);
+    if (isSharedReconciliationReferenceView(body, current)) view = current;
+    return apiRowContext(body, candidate, current);
   };
 }
 

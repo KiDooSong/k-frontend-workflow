@@ -455,8 +455,16 @@ positions keep literal/GENERATED filtering separate from that mutable list;
 duplicate current homes remain ambiguous even when they share a physical table.
 If only a section's `nodes` are copied, a table can reconnect to that entry's
 declared `tableNodes` by a unique node type and start/end offset match. Exact
-node identity still takes precedence. Owned GENERATED continuation entries
-participate under the same checks for physical source and literal authoring.
+node identity still takes precedence. This declaration boundary is the supplying
+raw entry, including when several GENERATED continuation entries belong to one
+physical authoring home. Their nodes retain their supplying entries when merged
+into source order. Moving only a table declaration to another entry cannot
+restore that table, with either original or copied nodes. An ordinary continuation
+whose nodes and declarations remain together still contributes its authored tables.
+Repeating the same table node with the same table DTO is idempotent; declaring
+that node with different DTO objects is an explicit snapshot error. An exact
+node match still takes precedence over distinct nodes at the same position;
+a detached position match must have a unique candidate within its entry.
 The authored home retains the matched declared table node and table DTO;
 copying descendants does not replace that declared source. Matching cannot
 restore removed table membership or borrow another home's or GENERATED-only
@@ -471,8 +479,11 @@ share a candidate set, and complete-clone membership uses that set without
 rescanning it for each entry. An intact deep copy can recover its native sources
 by matching the complete source structure. A detached partial copy whose empty
 sections remain indistinguishable is rejected instead of guessing a literal
-authoring home. Preserve the original parser section or node array when editing
-such a partial view.
+authoring home. This also applies when `text` is absent, `undefined` or `null`:
+losing source evidence cannot turn an existing formatted or duplicate heading
+into a new literal home. A new empty label that matches no source title or slug
+may still be added with absent or empty text. Preserve the original parser section
+or node array when editing a partial view with indistinguishable source labels.
 Native H3 fallback still follows the original tree, independently of the H2
 authoring-home list, as described under Artifact section references below.
 
@@ -492,8 +503,44 @@ walk needed for the cache budget. An input that was ineligible before the build
 cannot certify that result by replacing its own getter or iterator with ordinary data
 during the build. An unstable result is returned only for that call and does
 not replace an existing stable public prewarm.
-Immutable canonical views do not perform this mutable-input scan and keep their
-tree-keyed indexes.
+Native `map` and `slice` also consume the inherited Array constructor and species
+getter. Cache eligibility checks those descriptors without executing them; a
+custom species result is consumed by the actual build but cannot certify reuse.
+Restoring the native protocol allows a fresh stable view to preserve public edits
+again, including when a custom species was installed before module import.
+
+The Markdown parser uses the same before/after traversal checks for its source
+cache, shared raw view and active syntax pins. A fully cold parse under a custom
+protocol can return that invocation's result, but cannot certify native nodes
+or retain the result for a later ordinary call. Stable trees and raw views that
+already exist remain reusable. This keeps recovery independent of whether syntax
+was prewarmed before the custom protocol was installed.
+
+Immutable canonical inputs skip the mutable-input scan. Their cold builds still
+require stable ordinary array traversal before publishing an authored cache or
+Unknown row facts. Unstable public or canonical results are not pinned by an active
+scope after the protocol is restored. Each native tree's row facts are published
+once from a stable build, before exposing its mutable public view. Graph table,
+row, reference-definition and Tracking indexes use the same traversal checks
+and publish only after successful construction. Table/definition indexes require
+parser-certified immutable nodes, and section row indexes require canonical
+sections. A mutable custom table's current header or row membership is interpreted
+afresh, so a warm graph lookup agrees with a fresh lookup after those inputs change.
+The graph also reads an explicit custom raw section list afresh; adding, deleting
+or renaming its entries cannot reuse a previous section-identity index. Shared
+canonical sections keep their indexed lookup. This includes stable empty Tracking indexes; active
+rows without Tracking do not trigger repeated table scans. Existing stable
+canonical views and indexes retain their normal cache-hit path.
+Reference resolver table encodings, row/list indexes and resolver-local derived
+syntax follow the same admission rule. Freezing the input table DTO alone does
+not certify arrays constructed by `map`/`slice` under custom species. Neither a
+shared encoding nor a resolver-local index may preserve an unstable first result;
+after restoration, both the same resolver and a fresh resolver rebuild normally.
+H3 subsection and selection-span derivations also bypass unstable publication.
+The public API-row batch and input-source resolver retain only certified shared
+raw views. A first custom traversal may produce a temporary selection, but after
+restoration the same factory must agree with a fresh factory; an input anchor's
+node wrapper also follows the ordinary-build admission rule.
 Equal-cell authored and GENERATED rows still retain distinct physical sources.
 Default Unknown-home lookups copy their mutable derived containers without
 changing the caller's authored prewarm or cloning immutable native nodes.

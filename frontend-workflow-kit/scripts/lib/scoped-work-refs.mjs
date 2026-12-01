@@ -3,6 +3,7 @@
 // owner/profile predicates, coverage, and the full R1 graph are separate steps.
 import path from 'node:path';
 import { types } from 'node:util';
+import { ordinaryArrayTraversal, reuseStableSyntax } from './syntax-traversal.mjs';
 import { splitFrontmatter } from './util.mjs';
 import { readCurrentBytes, canonicalJson } from './current-work-request.mjs';
 import { decodeGitUtf8 } from './visual-refresh-git-objects.mjs';
@@ -127,9 +128,8 @@ export function scopedRawTableStats() {
 // so selecting the rows of a document with many sections or tables stays linear (#275).
 const listIndexes = new WeakMap(), lookupStats = { examined: 0 };
 export function scopedIndexedBy(list, kind, keyOf) {
-  if (!listIndexes.has(list)) listIndexes.set(list, new Map());
-  const byKind = listIndexes.get(list);
-  if (!byKind.has(kind)) {
+  const byKind = reuseStableSyntax(listIndexes, list, () => new Map());
+  return reuseStableSyntax(byKind, kind, () => {
     const index = new Map();
     lookupStats.examined += list.length;
     for (const item of list) {
@@ -137,10 +137,10 @@ export function scopedIndexedBy(list, kind, keyOf) {
       if (!index.has(key)) index.set(key, []);
       index.get(key).push(item);
     }
-    byKind.set(kind, index);
-  }
-  return byKind.get(kind);
+    return index;
+  });
 }
+
 export function scopedSectionsBySlug(sections, slug) {
   return scopedIndexedBy(sections, 'slug', (section) => section.slug).get(slug) || [];
 }
@@ -178,6 +178,7 @@ function resolverRawTable(table, node) {
     encodeStats.reusedTables += 1;
     return native.get(node);
   }
+  const cacheable = ordinaryArrayTraversal();
   const raw = scopedRawTable(table);
   Object.freeze(raw.headers);
   for (const row of raw.cells) Object.freeze(row);
@@ -188,11 +189,13 @@ function resolverRawTable(table, node) {
   // A mutable authored-view prewarm may attach one frozen source table to more
   // than one native node. Keep their encodings distinct so the resolver's reverse
   // mapping cannot replace one physical row with another's identical cells.
-  if (!native) sharedRawTables.set(table, new WeakMap());
-  sharedRawTables.get(table).set(node, raw);
+  if (cacheable && ordinaryArrayTraversal()) {
+    if (!native) sharedRawTables.set(table, new WeakMap());
+    sharedRawTables.get(table).set(node, raw);
+    sharedRowIndexes.set(raw, new Map());
+  }
   // These maps and their position lists stay private. Public selections always
   // copy headers/cells, and each resolver retains its own native-node mapping.
-  sharedRowIndexes.set(raw, new Map());
   return raw;
 }
 
@@ -235,8 +238,7 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
     if (!canonicalAuthoring) return selection.nodes;
     // Canonical views own frozen arrays; returned selections retain this
     // resolver's mutable wrapper without exposing the shared canonical array.
-    if (!sectionNodes.has(selection)) sectionNodes.set(selection, [...selection.nodes]);
-    return sectionNodes.get(selection);
+    return reuseStableSyntax(sectionNodes, selection, () => [...selection.nodes]);
   };
   function artifact(id) {
     if (isDuplicateArtifactId(targetIndex, id)) fail('SW-REF-AMBIGUOUS', `duplicate artifact ${id}`);
@@ -249,12 +251,11 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
     if (path.resolve(record.file) !== record.file) fail('SW-REF-PATH', `noncanonical artifact path ${id}`);
     const relative = path.relative(projectRoot, record.file).split(path.sep).join('/');
     workPath(relative, 'scoped artifact path');
-    if (!parsed.has(id)) {
+    const syntax = reuseStableSyntax(parsed, id, () => {
       const view = sharedReconciliationReferenceView(record.body);
-      parsed.set(id, { body: record.body, view,
-        markdown: { ...view, occurrences: view.sections } });
-    }
-    return { record, relative, markdown: parsed.get(id).markdown };
+      return { body: record.body, view, markdown: { ...view, occurrences: view.sections } };
+    });
+    return { record, relative, markdown: syntax.markdown };
   }
   function section(markdown, slug, subsectionBody = null) {
     let hits = scopedSectionsBySlug(markdown.occurrences, slug);
@@ -265,7 +266,7 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
   }
   function mappingRow(record, occurrence, key) {
     const id = record.fm.artifact_id;
-    if (!mappingChecks.has(id)) {
+    const warnings = reuseStableSyntax(mappingChecks, id, () => {
       if (parseMappingProvenanceContract(record.fm).version !== 1) {
         fail('SW-REF-MAPPING', 'M-key selection requires Mapping Provenance v1');
       }
@@ -275,8 +276,8 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
       }
       const validation = validateMappingProvenance({ docs: [record], inputArtifacts });
       if (validation.errors.length) fail('SW-REF-MAPPING', validation.errors.map((entry) => entry.message).join('; '));
-      mappingChecks.set(id, validation.warnings.map((entry) => ({ message: entry.message })));
-    }
+      return validation.warnings.map((entry) => ({ message: entry.message }));
+    });
     // The existing validator proves anchored M-key grammar and row bijection.
     // Read the same raw identity cell, not a second independently evolving regex.
     if (occurrence.tables.length !== 1) fail('SW-REF-MAPPING', 'unique mapping table required');
@@ -284,13 +285,13 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
     const matches = rows.get(key) || [];
     if (matches.length !== 1) fail('SW-REF-MAPPING', `missing or ambiguous M-key ${key}`);
     return { type: 'row', section: occurrence.slug, key, headers: [...headers], cells: [...matches[0]],
-      validation_warnings: structuredClone(mappingChecks.get(id)) };
+      validation_warnings: structuredClone(warnings) };
   }
   // A mapping table's rows by M-key, read once per section through the shared table encoding, so
   // selecting many M-keys stays linear (#275 r12). Every row's raw identity must be its rendered one.
   const mappingIndexes = new WeakMap();
   function mappingIndex(occurrence) {
-    if (!mappingIndexes.has(occurrence)) {
+    return reuseStableSyntax(mappingIndexes, occurrence, () => {
       const ast = occurrence.tables[0], raw = encoded(occurrence)[0], rows = new Map();
       raw.cells.forEach((cells, index) => {
         const first = cells[0];
@@ -300,9 +301,8 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
         if (!rows.has(identity)) rows.set(identity, []);
         rows.get(identity).push(cells);
       });
-      mappingIndexes.set(occurrence, { headers: raw.headers, rows });
-    }
-    return mappingIndexes.get(occurrence);
+      return { headers: raw.headers, rows };
+    });
   }
   function rowSelection(occurrence, key, family = null, record = null) {
     if (!family && record?.fm?.artifact_type === 'figma-component-mapping' &&
@@ -330,38 +330,33 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
   // copies its cells, and native source identity stays local to this resolver.
   const tableCache = new WeakMap(), indexCache = new WeakMap(), rawTables = new WeakMap(), nativeTables = new WeakMap();
   function encoded(occurrence) {
-    if (!tableCache.has(occurrence)) tableCache.set(occurrence, occurrence.tables.map((table, i) => {
+    return reuseStableSyntax(tableCache, occurrence, () => occurrence.tables.map((table, i) => {
       const node = occurrence.tableNodes[i];
-      if (!rawTables.has(node)) {
-        const raw = resolverRawTable(table, node);
-        rawTables.set(node, raw); nativeTables.set(raw, node);
-      }
-      return rawTables.get(node);
+      const raw = reuseStableSyntax(rawTables, node, () => resolverRawTable(table, node));
+      nativeTables.set(raw, node);
+      return raw;
     }));
-    return tableCache.get(occurrence);
   }
+
   // The rows of several tables by identity, in table then row order, indexed once per table list.
   const combined = new WeakMap();
   function rowsOf(tables, family) {
-    if (!combined.has(tables)) combined.set(tables, new Map());
-    const byMode = combined.get(tables), mode = family ? 'id' : 'first';
-    if (!byMode.has(mode)) {
+    const byMode = reuseStableSyntax(combined, tables, () => new Map()), mode = family ? 'id' : 'first';
+    return reuseStableSyntax(byMode, mode, () => {
       const index = new Map();
       lookupStats.examined += tables.length;
       for (const table of tables) for (const [identity, positions] of rowIndex(table, family)) for (const position of positions) {
         if (!index.has(identity)) index.set(identity, []);
         index.get(identity).push({ table, index: position });
       }
-      byMode.set(mode, index);
-    }
-    return byMode.get(mode);
+      return index;
+    });
   }
   function rowIndex(table, family) {
     const shared = sharedRowIndexes.get(table);
-    if (!shared && !indexCache.has(table)) indexCache.set(table, new Map());
-    const byMode = shared || indexCache.get(table), mode = family ? 'id' : 'first';
+    const byMode = shared || reuseStableSyntax(indexCache, table, () => new Map()), mode = family ? 'id' : 'first';
     if (shared && byMode.has(mode)) encodeStats.reusedIndexes += 1;
-    if (!byMode.has(mode)) {
+    return reuseStableSyntax(byMode, mode, () => {
       encodeStats.indexes += 1;
       encodeStats.indexedRows += table.rows.length;
       const index = new Map();
@@ -370,9 +365,8 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
         if (!index.has(identity)) index.set(identity, []);
         index.get(identity).push(position);
       });
-      byMode.set(mode, index);
-    }
-    return byMode.get(mode);
+      return index;
+    });
   }
   // An ordinary artifact row names raw evidence, including GENERATED rows. The
   // authored view may extend that row's section across GENERATED headings, but
@@ -380,17 +374,16 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
   // section and deduplicate only the same physical table, never equal cell text.
   const artifactRowHomes = new WeakMap();
   function artifactRowSelection(record, markdown, ref, authored) {
-    if (!artifactRowHomes.has(markdown)) artifactRowHomes.set(markdown, new Map());
-    const homes = artifactRowHomes.get(markdown);
-    if (!homes.has(ref.section)) {
+    const homes = reuseStableSyntax(artifactRowHomes, markdown, () => new Map());
+    const home = reuseStableSyntax(homes, ref.section, () => {
       const raw = scopedSectionsBySlug(markdown.sections, ref.section);
       const tables = new Map();
       for (const home of [...raw, ...authored]) home.tableNodes.forEach((node, index) => {
         if (!tables.has(node)) tables.set(node, home.tables[index]);
       });
-      homes.set(ref.section, { slug: ref.section, tableNodes: [...tables.keys()], tables: [...tables.values()] });
-    }
-    return rowSelection(homes.get(ref.section), ref.rowKey, null, record);
+      return { slug: ref.section, tableNodes: [...tables.keys()], tables: [...tables.values()] };
+    });
+    return rowSelection(home, ref.rowKey, null, record);
   }
   // A caller that keeps its records internal (one graph resolution) shares one copy of a
   // document's metadata: selecting every row of a register would otherwise copy its frontmatter,
@@ -487,7 +480,7 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
   // two physical rows with the same ID, and never changes a successful raw ref.
   const mixedUnknownTables = new WeakMap();
   function mixedUnknownSelection(record, markdown, ref) {
-    if (!mixedUnknownTables.has(markdown)) {
+    const tables = reuseStableSyntax(mixedUnknownTables, markdown, () => {
       let tables = null;
       const retained = scopedSectionsBySlug(authoredOccurrences(record.body, markdown), 'unknowns');
       const authored = authoredSections(record.body, 'unknowns', markdown);
@@ -505,9 +498,8 @@ function createReferenceResolver({ targetIndex, projectRoot, inputArtifacts = []
           })) tables = rawTables;
         }
       }
-      mixedUnknownTables.set(markdown, tables);
-    }
-    const tables = mixedUnknownTables.get(markdown);
+      return tables;
+    });
     if (!tables) return null;
     const matches = rowsOf(tables, 'unknown').get(ref.rowId) || [];
     if (matches.length !== 1) fail(matches.length ? 'SW-REF-AMBIGUOUS' : 'SW-REF-MISSING', `canonical ${ref.raw}`);
