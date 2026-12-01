@@ -13,7 +13,9 @@ const nativeMethod = (value, name) => typeof value === 'function' && !types.isPr
   Reflect.apply(functionSource, value, []) === `function ${name}() { [native code] }`;
 const arrayValues = data(Array.prototype, 'values'), arrayForEach = data(Array.prototype, 'forEach');
 const arrayMap = data(Array.prototype, 'map'), arraySlice = data(Array.prototype, 'slice');
-const arrayFlatMap = data(Array.prototype, 'flatMap');
+// Import may run under a temporary wrapper. Learn only a native identity, so
+// restoring the protocol permits new stable builds without certifying the old ones.
+let arrayFlatMap = null;
 const arrayConstructor = Array;
 let arraySpecies = null;
 const iteratorPrototype = (() => {
@@ -31,11 +33,13 @@ export function ordinaryArrayTraversal() {
   const species = Object.getOwnPropertyDescriptor(arrayConstructor, Symbol.species);
   if (arraySpecies === null && nativeMethod(species?.get, 'get [Symbol.species]')) arraySpecies = species.get;
   if (!arraySpecies || !species || species.get !== arraySpecies || species.set !== undefined) return false;
+  const currentFlatMap = data(Array.prototype, 'flatMap');
+  if (arrayFlatMap === null && nativeMethod(currentFlatMap, 'flatMap')) arrayFlatMap = currentFlatMap;
   if (!iteratorPrototype || data(Array.prototype, Symbol.iterator) !== arrayValues ||
       !nativeMethod(arrayForEach, 'forEach') || data(Array.prototype, 'forEach') !== arrayForEach ||
       !nativeMethod(arrayMap, 'map') || data(Array.prototype, 'map') !== arrayMap ||
       !nativeMethod(arraySlice, 'slice') || data(Array.prototype, 'slice') !== arraySlice ||
-      !nativeMethod(arrayFlatMap, 'flatMap') || data(Array.prototype, 'flatMap') !== arrayFlatMap) return false;
+      arrayFlatMap === null || currentFlatMap !== arrayFlatMap) return false;
   const next = data(iteratorPrototype, 'next');
   if (iteratorNext === null && nativeMethod(next, 'next')) iteratorNext = next;
   return iteratorNext !== null && next === iteratorNext;

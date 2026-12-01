@@ -132,11 +132,15 @@ const rowMapIteratorPrototype = (() => {
 })();
 let rowMapIteratorNext = null;
 function ordinaryRowMapTraversal() {
-  if (Map !== rowMap || !rowMapIteratorPrototype ||
-      Object.getOwnPropertyDescriptor(Map.prototype, Symbol.iterator)?.value !== rowMapIterator ||
-      !nativeMethod(rowMapGet, 'get') || Object.getOwnPropertyDescriptor(Map.prototype, 'get')?.value !== rowMapGet ||
-      !nativeMethod(rowMapHas, 'has') || Object.getOwnPropertyDescriptor(Map.prototype, 'has')?.value !== rowMapHas ||
-      !nativeMethod(rowMapSet, 'set') || Object.getOwnPropertyDescriptor(Map.prototype, 'set')?.value !== rowMapSet) return false;
+  // Reading the global binding could consume a self-restoring getter and discard
+  // its constructor. Eligibility leaves that read to the actual new Map() call.
+  const descriptor = Object.getOwnPropertyDescriptor(globalThis, 'Map');
+  if (!descriptor || !Object.hasOwn(descriptor, 'value') || descriptor.value !== rowMap || !rowMapIteratorPrototype) return false;
+  const prototype = rowMap.prototype;
+  if (Object.getOwnPropertyDescriptor(prototype, Symbol.iterator)?.value !== rowMapIterator ||
+      !nativeMethod(rowMapGet, 'get') || Object.getOwnPropertyDescriptor(prototype, 'get')?.value !== rowMapGet ||
+      !nativeMethod(rowMapHas, 'has') || Object.getOwnPropertyDescriptor(prototype, 'has')?.value !== rowMapHas ||
+      !nativeMethod(rowMapSet, 'set') || Object.getOwnPropertyDescriptor(prototype, 'set')?.value !== rowMapSet) return false;
   const next = Object.getOwnPropertyDescriptor(rowMapIteratorPrototype, 'next')?.value;
   if (rowMapIteratorNext === null && nativeMethod(next, 'next')) rowMapIteratorNext = next;
   return rowMapIteratorNext !== null && next === rowMapIteratorNext;

@@ -1,5 +1,9 @@
 # Current Roadmap
 
+> 2026-12-01 PR #369 재리뷰 보완: `flatMap` 기준 identity는 현재 data descriptor가 native임을 확인한 시점에 확보한다. 모듈 import 전 wrapper·accessor가 설치돼도 정상 복원 뒤 새 구문·작성 뷰를 재사용하고 공개 편집을 보존한다. 이전 미인증 결과를 재인증하지 않는다.
+> Map 적격성은 전역 binding을 읽기 전에 own descriptor로 판단하며 후속 검사는 확보한 native prototype을 사용한다. 스스로 복원되는 전역 getter는 실제 생성자가 소비하고, 반환 constructor·iterator·예외·기존 warm 경로의 관찰을 유지한다. 새 프로세스의 import 순서와 cold/warm callback을 회귀 테스트 및 실제 배포본 검사에 포함한다.
+> 재현과 독립 리뷰: [순회 복원·부작용 없는 guard](temp/runs/scoped-guard-recovery-369.md).
+
 > 2026-12-01 PR #369 후속: 정상 public raw의 새 행 selection은 현재 table membership를 확인하면서 파서 인증 table node의 행 색인을 직접 재사용한다. N행 단일 표의 전체 조회에서 section 행 재구성을 반복하지 않으며, 표 추가·삭제·교체와 중복 모호성은 유지한다. 현재 모든 표의 normalization을 selector보다 먼저 검사하고, getter·Proxy·custom Array/Map 순회는 기존 해석 경로를 따른다.
 > private canonical authored 구성은 전후 전역 순회 조건뿐 아니라 전달받은 raw의 shared 인증도 요구한다. public 구성 도중 species가 복원되어도 앞서 만든 미인증 raw를 canonical view·Unknown facts에 게시하지 않는다. 공통 순회 확인에는 실제 사용되는 `flatMap`도 포함한다.
 > 재현과 독립 리뷰: [public 행 비용·canonical raw 인증](temp/runs/scoped-public-rows-and-canonical-provenance-369.md).

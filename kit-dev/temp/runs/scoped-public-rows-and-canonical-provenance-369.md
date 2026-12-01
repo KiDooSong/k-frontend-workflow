@@ -5,6 +5,11 @@
 > [scoped-work.md](../../../frontend-workflow-kit/docs/reference/scoped-work.md)다.
 > 공개 합성 fixture만 사용했다. consumer 원문이나 비공개 이슈 본문은 포함하지 않는다.
 
+> **후속 범위:** 이 기록의 `1bdc9d3` 구현을 외부에서 재리뷰해 import 전
+> `flatMap` 복원과 self-restoring global Map getter의 P3 두 건을 확인했다.
+> 기존 P2 행 비용과 P3 canonical 인증 수정은 유지하며, 추가 재현·수정·검증은
+> [순회 guard 복구 기록](scoped-guard-recovery-369.md)에 별도로 남긴다.
+
 ## 범위와 기준
 
 [PR #369](https://github.com/KiDooSong/k-frontend-workflow/pull/369)의

@@ -508,6 +508,10 @@ getter. Cache eligibility checks those descriptors without executing them; a
 custom species result is consumed by the actual build but cannot certify reuse.
 Restoring the native protocol allows a fresh stable view to preserve public edits
 again, including when a custom species was installed before module import.
+The `flatMap` identity is learned only when its current data descriptor is verified
+native. A wrapper or accessor present during module import cannot permanently
+prevent reuse after restoration. Checking eligibility does not invoke that accessor
+or wrapper, and restoration does not certify earlier custom results.
 
 The Markdown parser uses the same before/after traversal checks for its source
 cache, shared raw view and active syntax pins. A fully cold parse under a custom
@@ -541,6 +545,10 @@ with T current tables, each selection still checks T memberships. Repeated table
 membership and equal rows across tables remain ambiguous. Mutable nodes, proxy
 or accessor containers, custom Array/Map traversal or Map key methods, and accessor selectors retain the general
 interpretation path, including its membership-before-selector evaluation order.
+Map eligibility first checks the own descriptor of `globalThis.Map` without
+evaluating the global binding. An accessor is consumed only by an actual
+constructor read, so its returned constructor, iterator and exceptions keep their
+existing behavior. Later method checks use the already captured native prototype.
 Direct access also requires the row index itself to have been built under ordinary
 Array and Map protocols, including the `push` that creates row-value arrays.
 A constructor or method that restores the global protocol while leaving
