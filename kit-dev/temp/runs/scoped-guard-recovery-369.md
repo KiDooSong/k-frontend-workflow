@@ -143,7 +143,7 @@ Ready로 전환하며, 같은 HEAD의 최종 상태와 링크는 PR 본문에 �
 | #368 entry/provenance 관측 및 #365–#366 raw stability | 양 Node 통과, 이전 semantic 결과 유지 |
 | API fan-out 16개 조합 | standalone/snapshot·Node 20/24·32/64/128/256, 계측 유무 및 기존 전체 JSON 동일 |
 | #355–#357 원본 P1·실제 `8a66aa6` binding 업그레이드 | 양 Node 통과, 전체 JSON 동일 |
-| 이전 syntax/evaluation/Tracking 공개 반례 10개 | 전체 JSON 동일; Evidence 읽기 21회, 완료 view 0개, Tracking 색인 1회·600행 |
+| 이전 syntax/evaluation/Tracking 공개 반례 10개 | 전체 JSON 동일; 현재 파일 읽기 합계 21회(input 5·evidence 10·uncertainty 6), 완료 view 0개, Tracking 색인 1회·600행 |
 | manifest·source 대응 | 317개 hash 유지, 테스트 실행 전후 runtime 변경 없음 |
 
 public 행 조회의 SHA-256은
