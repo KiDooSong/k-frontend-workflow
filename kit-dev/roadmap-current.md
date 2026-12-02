@@ -1,5 +1,17 @@
 # Current Roadmap
 
+> 2026-12-01 PR #369 재리뷰 보완: `flatMap` 기준 identity는 현재 data descriptor가 native임을 확인한 시점에 확보한다. 모듈 import 전 wrapper·accessor가 설치돼도 정상 복원 뒤 새 구문·작성 뷰를 재사용하고 공개 편집을 보존한다. 이전 미인증 결과를 재인증하지 않는다.
+> Map 적격성은 전역 binding을 읽기 전에 own descriptor로 판단하며 후속 검사는 확보한 native prototype을 사용한다. 스스로 복원되는 전역 getter는 실제 생성자가 소비하고, 반환 constructor·iterator·예외·기존 warm 경로의 관찰을 유지한다. 새 프로세스의 import 순서와 cold/warm callback을 회귀 테스트 및 실제 배포본 검사에 포함한다.
+> 재현과 독립 리뷰: [순회 복원·부작용 없는 guard](temp/runs/scoped-guard-recovery-369.md).
+
+> 2026-12-01 PR #369 후속: 정상 public raw의 새 행 selection은 현재 table membership를 확인하면서 파서 인증 table node의 행 색인을 직접 재사용한다. N행 단일 표의 전체 조회에서 section 행 재구성을 반복하지 않으며, 표 추가·삭제·교체와 중복 모호성은 유지한다. 현재 모든 표의 normalization을 selector보다 먼저 검사하고, getter·Proxy·custom Array/Map 순회는 기존 해석 경로를 따른다.
+> private canonical authored 구성은 전후 전역 순회 조건뿐 아니라 전달받은 raw의 shared 인증도 요구한다. public 구성 도중 species가 복원되어도 앞서 만든 미인증 raw를 canonical view·Unknown facts에 게시하지 않는다. 공통 순회 확인에는 실제 사용되는 `flatMap`도 포함한다.
+> 재현과 독립 리뷰: [public 행 비용·canonical raw 인증](temp/runs/scoped-public-rows-and-canonical-provenance-369.md).
+
+> 2026-12-01 #368: 작성 home에 합쳐지는 GENERATED 연속 항목도 각 node의 공급 entry를 유지한다. 표 선언은 해당 entry 안에서만 연결하며, 원본·복사 node 모두 다른 entry로 옮긴 선언을 빌리지 않는다. 같은 node의 상충 DTO 선언과 출처가 없는 기존 label의 빈 부분 복사본은 명시 오류로 처리한다.
+> Array constructor/species의 적격성도 실행 없는 descriptor 검사에 포함한다. 완전히 cold인 parser·shared raw부터 public/canonical/active view, Unknown 행 판정과 graph 색인까지 안정성 확인과 정상 구성 뒤에만 저장한다. graph의 표·참조 정의 색인은 파서가 인증한 불변 노드로, 절별 행 색인은 정본 절로 제한해 mutable raw의 현재 헤더·행 변경을 반영한다. reference resolver의 공유 표 encoding·행 색인과 resolver 내부 캐시에도 같은 조건을 적용한다. 일반 캐시 hit와 비어 있는 정상 Tracking 색인 재사용, #365–#366의 복사·비움·공개 편집 보존은 유지한다.
+> 재현과 리뷰: [entry·배열 생성 계약 검증](temp/runs/scoped-raw-entry-contracts-368.md).
+
 > 2026-11-30 #365–#366: raw section의 `nodes`만 복사해도 현재 home에 선언된 표의 유일한 물리 출처를 연결하고 원본 table node·DTO를 유지한다. 원본 section의 출처도 약하게 보존해 `nodes=[]`가 다른 절 조회를 깨뜨리지 않도록 한다. 실제 표 membership 삭제, 다른 절·GENERATED 영역 격리와 모호한 부분 복사본 거부는 유지한다.
 > custom raw의 작성 뷰는 구성 전과 node-budget 검사 후의 부작용 없는 구조 snapshot이 모두 같을 때만 캐시에 넣는다. 구성 중 자신을 교체하거나 입력을 바꾸는 접근자의 결과는 해당 호출에서만 사용하며, 기존 공개 편집 뷰는 덮어쓰지 않는다. 일반 stable raw의 편집 보존과 #363의 선형 후보 색인은 유지한다.
 > 재현: [raw 복사·구성 안정성](benchmarks/scoped-raw-stability.mjs), [배포본 검증 기록](temp/runs/scoped-raw-stability-365-366.md).

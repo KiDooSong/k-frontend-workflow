@@ -109,8 +109,8 @@ if (flags.has('--candidates')) {
     replaceOne("    const candidates = original || typeof text !== 'string' ? null : emptySources.get(title)?.get(slug)?.get(text);",
       "    const candidates = original || typeof text !== 'string' ? null : (" + hook + '.lookup(), emptySources.get(title)?.get(slug)?.get(text));');
     replaceOne('entry.candidates?.has(home)', hook + '.has(entry.candidates, home)');
-    replaceOne('physicalTitles.has(entry.title)', hook + '.labelHas(physicalTitles, entry.title)');
-    replaceOne('physicalSlugs.has(entry.slug)', hook + '.labelHas(physicalSlugs, entry.slug)');
+    replaceOne('!physicalTitles.has(entry.title)', '!' + hook + '.labelHas(physicalTitles, entry.title)');
+    replaceOne('!physicalSlugs.has(entry.slug)', '!' + hook + '.labelHas(physicalSlugs, entry.slug)');
   } else {
     throw new Error('Unsupported empty-source implementation; update the disposable instrumentation points');
   }

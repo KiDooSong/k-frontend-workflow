@@ -6,6 +6,7 @@ import { types } from 'node:util';
 import { gfmFromMarkdown } from 'mdast-util-gfm';
 import { gfm } from 'micromark-extension-gfm';
 import { createSyntaxCache } from './syntax-cache.mjs';
+import { ordinaryArrayTraversal } from './syntax-traversal.mjs';
 
 const BLOCK_TEXT_TYPES = new Set([
   'root',
@@ -110,7 +111,7 @@ export function withReconciliationSyntaxReuse(run) {
 export function withReconciliationSyntax(text, run) {
   const source = String(text || ''), tree = sharedTree(source);
   const previous = activeSyntax;
-  activeSyntax = { source, tree, previous };
+  activeSyntax = isImmutableReconciliationNode(tree) ? { source, tree, previous } : previous;
   try {
     return run();
   } finally {
@@ -121,15 +122,16 @@ export function withReconciliationSyntax(text, run) {
 // Native trees are immutable, so count once per exact tree, including a tree
 // supplied by another parser generation. This weak sidecar owns no tree.
 export function reconciliationTreeNodeCount(tree) {
-  if (!treeSizes.has(tree)) {
-    let count = 0;
-    const visit = (node) => {
-      count += 1;
-      for (const child of node.children || []) visit(child);
-    };
-    visit(tree); treeSizes.set(tree, count);
-  }
-  return treeSizes.get(tree);
+  if (treeSizes.has(tree)) return treeSizes.get(tree);
+  const cacheable = isImmutableReconciliationNode(tree) && ordinaryArrayTraversal();
+  let count = 0;
+  const visit = (node) => {
+    count += 1;
+    for (const child of node.children || []) visit(child);
+  };
+  visit(tree);
+  if (cacheable && ordinaryArrayTraversal()) treeSizes.set(tree, count);
+  return count;
 }
 
 export function reconciliationSyntaxCacheStats() {
@@ -143,11 +145,11 @@ export function isImmutableReconciliationNode(value) {
   return immutableNativeNodes.has(value);
 }
 
-function freezeTree(value) {
+function freezeTree(value, nativeNodes = null) {
   if (value && typeof value === 'object' && !Object.isFrozen(value)) {
     Object.freeze(value);
-    for (const child of Object.values(value)) freezeTree(child);
-    if (typeof value.type === 'string') immutableNativeNodes.add(value);
+    for (const child of Object.values(value)) freezeTree(child, nativeNodes);
+    if (nativeNodes && typeof value.type === 'string') nativeNodes.push(value);
   }
   return value;
 }
@@ -181,12 +183,18 @@ function sharedTree(text) {
     parseStats.reused += 1;
     return cached;
   }
-  const tree = freezeTree(parseTree(source));
+  const cacheable = ordinaryArrayTraversal(), nativeNodes = [];
+  const tree = freezeTree(parseTree(source), nativeNodes);
   parseStats.parsed += 1;
-  const nodes = reconciliationTreeNodeCount(tree);
-  trees.set(source, tree, { nodes });
-  if (activeSyntaxReuse && (source.length > maxRetainedSource || nodes > maxRetainedNodes)) {
-    activeSyntaxReuse.oversized = { source, tree };
+  // A custom species/iterator may alter parsing itself. Its frozen result is
+  // valid only for this call, not proof of native syntax for any later cache.
+  if (cacheable && ordinaryArrayTraversal()) {
+    for (const node of nativeNodes) immutableNativeNodes.add(node);
+    const nodes = reconciliationTreeNodeCount(tree);
+    trees.set(source, tree, { nodes });
+    if (activeSyntaxReuse && (source.length > maxRetainedSource || nodes > maxRetainedNodes)) {
+      activeSyntaxReuse.oversized = { source, tree };
+    }
   }
   return tree;
 }
@@ -858,12 +866,14 @@ const referenceSources = new WeakMap();
 export function sharedReconciliationReferenceView(text) {
   const source = String(text || '');
   const tree = sharedTree(source);
-  if (!referenceViews.has(tree)) {
-    const view = freezeTree({ tree, sections: sectionOccurrences(source, tree, null, { includeNodes: true }) });
+  if (referenceViews.has(tree)) return referenceViews.get(tree);
+  const cacheable = isImmutableReconciliationNode(tree) && ordinaryArrayTraversal();
+  const view = freezeTree({ tree, sections: sectionOccurrences(source, tree, null, { includeNodes: true }) });
+  if (cacheable && ordinaryArrayTraversal()) {
     referenceViews.set(tree, view);
     referenceSources.set(view.sections, { source, tree });
   }
-  return referenceViews.get(tree);
+  return view;
 }
 
 // Recognize only internally produced immutable raw sections, including the

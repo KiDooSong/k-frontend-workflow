@@ -10,6 +10,7 @@ import { hasHeader, specSectionName, stripGeneratedBlocks } from './spec.mjs';
 import { ScopedWorkContractError } from './scoped-work-request.mjs';
 import { scopeJson, scopeSet } from './scoped-work-normalize.mjs';
 import { createSyntaxCache } from './syntax-cache.mjs';
+import { ordinaryArrayTraversal as ordinaryTraversal, reuseStableSyntax } from './syntax-traversal.mjs';
 
 // This cache also owns the raw tree through the authored view, so it must obey
 // the same structural budgets even after the parser has evicted that tree.
@@ -29,26 +30,6 @@ const plain = (value) => value !== null && typeof value === 'object' && !types.i
 // Indexed snapshots certify only ordinary traversal. Never run a caller's
 // iterator/getter to probe eligibility; its actual authored build still runs it.
 // As with graph spans, a changed/inherited iterator.next also forbids reuse.
-const functionSource = Function.prototype.toString;
-const nativeMethod = (value, name) => typeof value === 'function' && !types.isProxy(value) &&
-  Reflect.apply(functionSource, value, []) === `function ${name}() { [native code] }`;
-const arrayValues = data(Array.prototype, 'values'), arrayForEach = data(Array.prototype, 'forEach');
-const arrayMap = data(Array.prototype, 'map'), arraySlice = data(Array.prototype, 'slice');
-const iteratorPrototype = (() => {
-  if (!nativeMethod(arrayValues, 'values')) return null;
-  try { return Object.getPrototypeOf(Reflect.apply(arrayValues, [], [])); }
-  catch { return null; }
-})();
-let iteratorNext = null;
-function ordinaryTraversal() {
-  if (!iteratorPrototype || data(Array.prototype, Symbol.iterator) !== arrayValues ||
-      !nativeMethod(arrayForEach, 'forEach') || data(Array.prototype, 'forEach') !== arrayForEach ||
-      !nativeMethod(arrayMap, 'map') || data(Array.prototype, 'map') !== arrayMap ||
-      !nativeMethod(arraySlice, 'slice') || data(Array.prototype, 'slice') !== arraySlice) return false;
-  const next = data(iteratorPrototype, 'next');
-  if (iteratorNext === null && nativeMethod(next, 'next')) iteratorNext = next;
-  return iteratorNext !== null && next === iteratorNext;
-}
 const ordinaryArray = (value) => !types.isProxy(value) && Array.isArray(value) &&
   Object.getPrototypeOf(value) === Array.prototype &&
   ![Symbol.iterator, 'forEach', 'map', 'slice', 'constructor'].some((key) => Object.hasOwn(value, key));
@@ -155,7 +136,7 @@ function sameRawStructure(prior, current) {
 // Public authored views remain mutable and may be prewarmed by callers. Keep
 // canonical interpretation beside the immutable raw tree, never in that cache.
 // Weak keys give this derived view no lifetime beyond existing tree owners.
-const canonicalViews = new WeakMap(), classifiedTrees = new WeakSet();
+const canonicalViews = new WeakMap(), classifiedTrees = new WeakSet(), stableCanonicalViews = new WeakSet();
 // These weak row facts retain no tree/view or table-sized range array. Physical
 // selections may outlive an oversized document's active syntax batch.
 const unknownRows = new WeakMap();
@@ -207,7 +188,8 @@ function authoredView(body, raw) {
     // Resolvers may wrap the shared view, retaining the exact frozen sections.
     // A detached/custom raw wrapper must still build its own derived contents,
     // even when its native tree happens to be the active tree.
-    if (active.body === body && (!raw || (canonical && raw.tree === active.raw.tree && raw.sections === active.raw.sections))) {
+    if (active.body === body && (stableCanonicalViews.has(active.view) || viewRawStructure.has(active.view)) &&
+        (!raw || (canonical && raw.tree === active.raw.tree && raw.sections === active.raw.sections))) {
       return active.view;
     }
   }
@@ -215,16 +197,18 @@ function authoredView(body, raw) {
   // The raw parser has its own bounded cache. If its tree was evicted and
   // reparsed, rebuild our node/cell index against that exact current tree.
   if (cached && (!raw || (canonical ? cached.tree === raw.tree : rawStructureMatches(cached, raw)))) return cached;
+  const stableTraversal = ordinaryTraversal();
   raw ??= parseReconciliationReferenceView(body);
   const before = canonical ? null : rawStructure(raw);
   const view = buildAuthoredView(body, raw, canonical);
   // A custom getter/iterator can replace itself with ordinary data while the
   // builder runs. Its later shape cannot certify the earlier returned value.
   // Unstable results stay local to this call and preserve any stable prewarm.
-  if (canonical || before !== null) {
+  if ((canonical && stableTraversal) || before !== null) {
     const nodes = reconciliationTreeNodeCount(view.tree);
     const after = canonical ? null : rawStructure(raw);
-    if (canonical || sameRawStructure(before, after)) {
+    if (canonical ? ordinaryTraversal() : sameRawStructure(before, after)) {
+      if (canonical) publishCanonicalFacts(body, raw, view);
       if (!canonical) viewRawStructure.set(view, after);
       views.set(body, view, { nodes });
     }
@@ -233,7 +217,13 @@ function authoredView(body, raw) {
 }
 
 function canonicalAuthoredView(body, raw = null) {
+  if (raw && canonicalViews.has(raw.tree)) return canonicalViews.get(raw.tree);
+  const stableTraversal = ordinaryTraversal();
   raw ??= sharedReconciliationReferenceView(body);
+  // A prior public build may have restored global traversal while leaving this
+  // raw's custom arrays intact. Only its original shared-view certificate can
+  // admit a new canonical view and Unknown facts for the otherwise stable tree.
+  const certifiedRaw = isSharedReconciliationReferenceView(body, raw);
   if (!canonicalViews.has(raw.tree)) {
     const view = buildAuthoredView(body, raw, true);
     for (const section of view.sections) {
@@ -243,7 +233,12 @@ function canonicalAuthoredView(body, raw = null) {
     for (const sections of view.byName.values()) Object.freeze(sections);
     Object.freeze(view.sections);
     Object.freeze(view.tableSections); Object.freeze(view.byName);
-    canonicalViews.set(raw.tree, Object.freeze(view));
+    Object.freeze(view);
+    if (certifiedRaw && stableTraversal && ordinaryTraversal()) {
+      publishCanonicalFacts(body, raw, view);
+      canonicalViews.set(raw.tree, view);
+    }
+    return view;
   }
   return canonicalViews.get(raw.tree);
 }
@@ -303,16 +298,26 @@ function buildAuthoredView(body, raw, canonical) {
   flush(body.length);
   const byName = authoredSectionIndex(sections);
   const view = { tree: raw.tree, sections, tableSections, byName };
-  if (canonical) {
-    const authoredTables = new Set((byName.get('unknowns') || []).flatMap((home) => home.tableNodes.filter((_, index) =>
-      ['ID', 'Question'].every((header) => hasHeader(home.tables[index].headers, header)))));
-    for (const table of nativeTables.keys()) for (const row of table.children) {
-      unknownRows.set(row, { body, start: row.position.start.offset, end: row.position.end.offset,
-        authored: authoredTables.has(table) });
-    }
-    classifiedTrees.add(raw.tree);
-  }
   return view;
+}
+
+// Publish immutable row facts only after the caller certifies the whole build.
+// Cold canonical/public builds can also consume a changed Array species; their
+// transient result must not outlive that call through either cache or sidecar.
+function publishCanonicalFacts(body, raw, view) {
+  stableCanonicalViews.add(view);
+  if (classifiedTrees.has(raw.tree)) return;
+  const authoredTables = new Set();
+  for (const home of view.byName.get('unknowns') || []) {
+    home.tableNodes.forEach((table, index) => {
+      if (['ID', 'Question'].every((header) => hasHeader(home.tables[index].headers, header))) authoredTables.add(table);
+    });
+  }
+  for (const section of raw.sections) for (const table of section.tableNodes) for (const row of table.children) {
+    unknownRows.set(row, { body, start: row.position.start.offset, end: row.position.end.offset,
+      authored: authoredTables.has(table) });
+  }
+  classifiedTrees.add(raw.tree);
 }
 
 // A custom raw list is the current interpretation, not an array of slots for
@@ -381,7 +386,13 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
     const tables = new Map();
     // Preserve actual custom forEach semantics, and do not read tables when
     // no node consumes it (an unused accessor/revoked proxy is not evidence).
-    section.tableNodes.forEach((node, index) => tables.set(node, section.tables[index]));
+    section.tableNodes.forEach((node, index) => {
+      const table = section.tables[index];
+      if (tables.has(node) && tables.get(node) !== table) {
+        throw new ScopedWorkContractError('SW-REF-SNAPSHOT: conflicting custom table declarations for the same node');
+      }
+      tables.set(node, table);
+    });
     const entry = { title, slug, text, nodes, tables, original, candidates };
     entries.push(entry);
   }
@@ -402,7 +413,8 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
       const addedEmpty = entry.text === '' && entry.nodes.length === 0 && entry.tables.size === 0 &&
         !physicalTitles.has(entry.title) && !physicalSlugs.has(entry.slug);
       if (complete) entry.original = physical[index];
-      else if (typeof entry.text === 'string' && !addedEmpty) {
+      else if (!addedEmpty && (typeof entry.text === 'string' ||
+          (entry.nodes.length === 0 && (physicalTitles.has(entry.title) || physicalSlugs.has(entry.slug))))) {
         throw new ScopedWorkContractError('SW-REF-SNAPSHOT: empty custom section requires unambiguous native source context');
       } else entry.original = { name: specSectionName(`## ${entry.title}`), start: body.length, end: body.length };
     }
@@ -412,49 +424,53 @@ function mutableAuthoredView(body, raw, retained, literalSections, last) {
       generated.get(original.owner).push(entry);
     }
   }
-  const tableSections = new Map();
-  const authored = (entry) => {
-    const home = entry.original, nodes = [...entry.nodes], tables = new Map(entry.tables);
-    for (const extra of generated.get(home) || []) {
-      nodes.push(extra.original.heading, ...extra.nodes);
-      for (const [node, table] of extra.tables) tables.set(node, table);
+  const tableSections = new Map(), tableSources = new Map();
+  const ambiguous = Symbol('ambiguous-table-source');
+  const tableSource = (entry, node, key) => {
+    if (entry.tables.has(node)) return node;
+    if (!key.startsWith('table:') || !entry.tables.size) return null;
+    if (!tableSources.has(entry)) {
+      const sources = new Map();
+      for (const candidate of entry.tables.keys()) {
+        const key = position(candidate);
+        sources.set(key, sources.has(key) ? ambiguous : candidate);
+      }
+      tableSources.set(entry, sources);
     }
-    nodes.sort((left, right) => left.position.start.offset - right.position.start.offset);
+    const candidate = tableSources.get(entry).get(key);
+    if (candidate === ambiguous) {
+      throw new ScopedWorkContractError('SW-REF-SNAPSHOT: ambiguous custom table source at the same physical position');
+    }
+    return candidate || null;
+  };
+  const authored = (entry) => {
+    const home = entry.original, selections = [];
+    for (const node of entry.nodes) selections.push({ node, entry });
+    for (const extra of generated.get(home) || []) {
+      selections.push({ node: extra.original.heading, entry: extra });
+      for (const node of extra.nodes) selections.push({ node, entry: extra });
+    }
+    selections.sort((left, right) => left.node.position.start.offset - right.node.position.start.offset);
+    const nodes = [];
+    for (const { node } of selections) nodes.push(node);
     const out = { title: entry.title, slug: entry.slug, name: home.name, nodes,
       tableNodes: [], tables: [], bulletNodes: [], start: home.start, text: body.slice(home.start, home.end) };
     const bullets = (node) => {
       if (node.type === 'listItem') out.bulletNodes.push(node);
       for (const child of node.children || []) bullets(child);
     };
-    let tableSources = null;
-    const ambiguous = Symbol('ambiguous-table-source');
-    const tableSource = (node, key) => {
-      if (tables.has(node)) return node;
-      if (!key.startsWith('table:') || !tables.size) return null;
-      if (tableSources === null) {
-        tableSources = new Map();
-        for (const candidate of tables.keys()) {
-          const key = position(candidate);
-          tableSources.set(key, tableSources.has(key) ? ambiguous : candidate);
-        }
-      }
-      const candidate = tableSources.get(key);
-      if (candidate === ambiguous) {
-        throw new ScopedWorkContractError('SW-REF-SNAPSHOT: ambiguous custom table source at the same physical position');
-      }
-      return candidate || null;
-    };
-    for (const node of nodes) {
+    for (const { node, entry: supplied } of selections) {
       bullets(node);
       const key = position(node), literal = literals.get(key), physical = nativeHomes.get(node) || physicalHomes.get(key);
+      const tables = supplied.tables;
       if (tables.size && (tables.has(node) || key.startsWith('table:')) &&
           physical?.owner === home && retained(node) && home.name !== null &&
           home.name === literal?.name && last.get(home.name) === literal) {
-        const declared = tableSource(node, key);
+        const declared = tableSource(supplied, node, key);
         if (!declared) continue;
         // Keep the declared raw source/DTO so Unknown homes and Tracking share
-        // its identity, even when nodes alone were copied. No removed table or
-        // table in another current home can supply this local membership.
+        // its identity, even when nodes alone were copied. Each node uses only
+        // its supplying entry's declarations, including GENERATED continuations.
         out.tableNodes.push(declared); out.tables.push(tables.get(declared));
         tableSections.set(node, home.name); tableSections.set(declared, home.name);
         const rows = node.children.slice(1);
@@ -539,7 +555,7 @@ export function sharedScopedAuthoredSubsections(body, slug, raw = null) {
 }
 
 function authoredSubsections(body, slug, view, canonical) {
-  if (!subsectionViews.has(view)) {
+  const index = reuseStableSyntax(subsectionViews, view, () => {
     const authored = stripGeneratedBlocks(body, { preserveOffsets: true });
     const bySlug = new Map();
     let current = null;
@@ -564,9 +580,9 @@ function authoredSubsections(body, slug, view, canonical) {
     }
     flush(body.length);
     if (canonical) for (const sections of bySlug.values()) Object.freeze(sections);
-    subsectionViews.set(view, bySlug);
-  }
-  return subsectionViews.get(view).get(slug) || [];
+    return bySlug;
+  });
+  return index.get(slug) || [];
 }
 
 // Context is not public selection/basis data. These sidecars bind a selection to
@@ -607,12 +623,13 @@ export function scopedSelectionUnknownAuthored(body, selection, raw = null) {
   const canonical = raw === null || isSharedReconciliationReferenceView(body, raw);
   const known = canonical ? unknownRows.get(row) : null;
   if (known && known.body === body && known.start === start && known.end === end) return known.authored;
-  const homes = canonical ? canonicalAuthoredView(body, raw).byName.get('unknowns') || []
+  const view = canonical ? canonicalAuthoredView(body, raw) : null;
+  const homes = canonical ? view.byName.get('unknowns') || []
     : scopedAuthoredSections(body, 'unknowns', raw);
   const authored = homes.some((home) => home.tableNodes.some((table, index) =>
     ['ID', 'Question'].every((header) => hasHeader(home.tables[index].headers, header)) &&
     table.position.start.offset <= start && end <= table.position.end.offset));
-  if (canonical) unknownRows.set(row, { body, start, end, authored });
+  if (canonical && stableCanonicalViews.has(view)) unknownRows.set(row, { body, start, end, authored });
   return authored;
 }
 
@@ -633,16 +650,18 @@ export function scopedSelectionRowSpans(selection, { body = null, subsectionOnly
   }
   if (!context || (subsectionOnly && !context.subsection)) return null;
   if (body !== null && context.body !== body) throw new ScopedWorkContractError('SW-REF-SNAPSHOT: row coverage body changed');
-  if (!context.rowSpans) {
-    const spans = [];
+  let spans = context.rowSpans;
+  if (!spans) {
+    const cacheable = ordinaryTraversal();
+    spans = [];
     const visit = (node) => {
       if (node.type === 'tableRow') spans.push(`${node.position.start.offset}:${node.position.end.offset}`);
       for (const child of node.children || []) visit(child);
     };
     context.nodes.forEach(visit);
-    context.rowSpans = spans;
+    if (cacheable && ordinaryTraversal()) context.rowSpans = spans;
   }
-  return { body: context.body, spans: context.rowSpans };
+  return { body: context.body, spans };
 }
 export function copyScopedSelectionContext(from, to) {
   const context = selections.get(from);

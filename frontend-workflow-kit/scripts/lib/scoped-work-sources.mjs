@@ -1,10 +1,11 @@
 // D source/effect resolution on one immutable snapshot, not coverage or authority.
 // Keep raw-input hashing separate from the future human-owned R1 scope digest.
 import path from 'node:path';
+import { reuseStableSyntax } from './syntax-traversal.mjs';
 import { splitFrontmatter } from './util.mjs';
 import { resolveInputArtifact, resolveInputEvidence, parseInputEvidenceRef } from './provenance.mjs';
 import { parseReconciliationMarkdown, sharedReconciliationReferenceView, withReconciliationSyntax,
-  describeHeaderMismatch } from './reconciliation-markdown-ast.mjs';
+  describeHeaderMismatch, isSharedReconciliationReferenceView } from './reconciliation-markdown-ast.mjs';
 import { parseReconciliationRegister, REQUIRED_REGISTER_COLS, RECONCILE_STATUS_VALUES } from './reconciliation-register.mjs';
 import { parseRegisterContract, parseReconciliationItems, validateReconciliationV2,
   REQUIRED_ITEM_COLS, isReconciliationItemId, parseTargetRef } from './reconciliation-items.mjs';
@@ -74,10 +75,11 @@ export function createScopedSourceResolver({ inputArtifacts, registerFile, targe
     const normalized = normalizeWorkOrigins([{ input_id: inputId, source_refs: [token] }])[0].source_refs[0];
     const source = input(inputId);
     if (!source.markdown) return withReconciliationSyntax(source.artifact.body, () => {
-      source.markdown = sharedReconciliationReferenceView(source.artifact.body);
+      const markdown = sharedReconciliationReferenceView(source.artifact.body);
+      if (isSharedReconciliationReferenceView(source.artifact.body, markdown)) source.markdown = markdown;
       // Legacy Evidence validation and the exact raw selection need the same
       // current input tree, including when it exceeds retained-cache budgets.
-      return selectAnchor(normalized, source);
+      return selectAnchor(normalized, { ...source, markdown });
     });
     return selectAnchor(normalized, source);
   }
@@ -102,13 +104,10 @@ export function createScopedSourceResolver({ inputArtifacts, registerFile, targe
     // the public anchor so later graph/span selection cannot infer authoring
     // semantics from its slug and scan beyond the content resolved above.
     const section = sections[0];
-    if (bullet === null && !source.sectionNodes.has(section)) {
-      // Share immutable native nodes, but preserve this source resolver's own
-      // mutable section wrapper. Independent returned selections must not
-      // acquire another resolver's edited node array through the shared view.
-      source.sectionNodes.set(section, [...section.nodes]);
-    }
-    const nodes = bullet === null ? source.sectionNodes.get(section) : [section.bulletNodes[bullet - 1]];
+    // A custom traversal may return a temporary raw view or wrapper. Stable
+    // section wrappers remain shared only inside this source resolver.
+    const nodes = bullet === null ? reuseStableSyntax(source.sectionNodes, section, () => [...section.nodes])
+      : [section.bulletNodes[bullet - 1]];
     return rememberScopedSelection({ ref: normalized, section: resolved.ref.section, bullet_index: bullet, content },
       source.artifact.body, nodes);
   }

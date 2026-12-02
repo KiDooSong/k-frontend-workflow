@@ -5,6 +5,10 @@
 > [scoped-work.md](../../../frontend-workflow-kit/docs/reference/scoped-work.md)다.
 > 공개 합성 fixture만 사용했으며 consumer 원문은 포함하지 않는다.
 
+> **2026-12-01 후속:** 당시 검사에서 빠진 GENERATED 연속 항목 간 선언 이동,
+> text 없는 빈 부분 복사본, 상충 DTO 및 global Array species의 cache publication은
+> [#368 후속 검증](scoped-raw-entry-contracts-368.md)에서 다룬다. 아래 수치는 당시 실행 결과다.
+
 ## 범위와 기준
 
 [#365](https://github.com/KiDooSong/k-frontend-workflow/issues/365)의 두 경로와
