@@ -183,6 +183,85 @@ test('D sources: raw Item tokens and raw table width cannot be normalized into a
   for (const row of [short, wide]) assert.throws(() => fixture(t, { items: [row, effect('02', 'rules', '02')] }).resolver.source(selection()));
 });
 
+test('#370 D sources: equal raw and parsed rows do not serialize whole register tables', (t) => {
+  const f = fixture(t, { inputBody: '## Extracted Facts\n- 한글 😀\n- A second fact.' });
+  const stringify = JSON.stringify, encoded = [];
+  t.mock.method(JSON, 'stringify', function (value, ...args) {
+    const first = Array.isArray(value) && value[0];
+    if (first?.inputId && (first.reconcileStatus || first.sourceUnit)) encoded.push(first.inputId);
+    return stringify.call(this, value, ...args);
+  });
+  for (let n = 0; n < 2; n++) {
+    const out = createScopedSourceResolver(f.options).source(selection());
+    assert.equal(out.anchors[0].content, '한글 😀');
+    assert.equal(out.groups[0].effects.length, 2);
+  }
+  assert.deepEqual(encoded, []);
+});
+
+// A self-restoring hook changes only the raw Item projection. Leave both
+// parsers, the selected effects and the actual comparison on their usual path.
+function withRawItemRows(f, change) {
+  const map = Array.prototype.map;
+  let changed = false;
+  try {
+    Array.prototype.map = function (...args) {
+      const rows = Reflect.apply(map, this, args);
+      if (rows[0]?.inputId === INPUT && rows[0].sourceUnit && this[0]?.[0] === INPUT) {
+        Array.prototype.map = map;
+        changed = true;
+        return change(rows);
+      }
+      return rows;
+    };
+    return createScopedSourceResolver(f.options).source(selection());
+  } finally {
+    Array.prototype.map = map;
+    assert.ok(changed);
+  }
+}
+
+test('#370 D sources: a proxy table may outlive an Array.map override', (t) => {
+  const f = fixture(t);
+  let observed = false;
+  assert.throws(() => withRawItemRows(f, (rows) => new Proxy(rows, {
+    get(target, key, receiver) {
+      if (key === 'map') { observed = true; return () => []; }
+      return Reflect.get(target, key, receiver);
+    },
+  })), /SW-SOURCE-RAW/);
+  assert.ok(observed);
+});
+
+test('#370 D sources: object key order is immaterial but row order and every field still count', (t) => {
+  const f = fixture(t);
+  const resolveWith = (change) => withRawItemRows(f, (rows) => { change(rows); return rows; });
+  const original = f.resolver.source(selection());
+  assert.deepEqual(resolveWith((rows) => { rows[2] = Object.fromEntries(Object.entries(rows[2]).reverse()); }), original);
+  assert.deepEqual(resolveWith((rows) => { rows[2].optional = undefined; }), original);
+  let reads = 0;
+  assert.deepEqual(resolveWith((rows) => Object.defineProperty(rows[2], 'sourceRef', {
+    get() { reads++; return 'inherit'; },
+  })), original);
+  assert.equal(reads, 2, 'only the original canonical filter and value reads consume the getter');
+  for (const change of [
+    (rows) => rows.reverse(),
+    (rows) => { rows[2] = rows[1]; },
+    (rows) => { rows[2]['10'] = '😀'; },
+    (rows) => { rows[2].sourceRef = '다른 근거'; },
+  ]) assert.throws(() => resolveWith(change), /SW-SOURCE-RAW/);
+});
+
+test('#370 D sources: fresh resolvers still compare unselected Item and Summary cells verbatim', (t) => {
+  const f = fixture(t);
+  const original = fs.readFileSync(f.registerFile, 'utf8');
+  f.resolver.source(selection());
+  for (const [from, to] of [['| 02 |', '| **02** |'], ['| pending |', '| pend<!--x-->ing |']]) {
+    fs.writeFileSync(f.registerFile, original.replace(from, to));
+    assert.throws(() => createScopedSourceResolver(f.options).source(selection()), /SW-SOURCE-RAW/);
+  }
+});
+
 test('D sources: current raw-input hash is separate from selected evidence content', (t) => {
   const f = fixture(t);
   const before = f.resolver.source(selection());

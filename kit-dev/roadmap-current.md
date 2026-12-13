@@ -1,5 +1,9 @@
 # Current Roadmap
 
+> 2026-12-13 #370: 한 owner에 선언한 모든 unit을 계속 검사하되, Reconciliation Items와 Summary의 원문·파서 행이 같은 고정 문자열 구조면 각 필드를 직접 비교한다.
+> 비표준 순회·다른 구조·불일치는 기존 직렬화 대조를 거친다. 단일 요청에서 형제 unit 수와 근거 공유 여부를 분리해 검사했다. 실제 소비자 환경의 OOM 해소는 확인하지 않았다.
+> 재현: [합성 benchmark](benchmarks/scoped-owner-memory.mjs), [판정 동등성과 측정 기록](temp/runs/scoped-owner-siblings-370.md).
+
 > 2026-12-01 PR #369 재리뷰 보완: `flatMap` 기준 identity는 현재 data descriptor가 native임을 확인한 시점에 확보한다. 모듈 import 전 wrapper·accessor가 설치돼도 정상 복원 뒤 새 구문·작성 뷰를 재사용하고 공개 편집을 보존한다. 이전 미인증 결과를 재인증하지 않는다.
 > Map 적격성은 전역 binding을 읽기 전에 own descriptor로 판단하며 후속 검사는 확보한 native prototype을 사용한다. 스스로 복원되는 전역 getter는 실제 생성자가 소비하고, 반환 constructor·iterator·예외·기존 warm 경로의 관찰을 유지한다. 새 프로세스의 import 순서와 cold/warm callback을 회귀 테스트 및 실제 배포본 검사에 포함한다.
 > 재현과 독립 리뷰: [순회 복원·부작용 없는 guard](temp/runs/scoped-guard-recovery-369.md).

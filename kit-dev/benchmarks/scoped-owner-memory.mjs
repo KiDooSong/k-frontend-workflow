@@ -1,7 +1,10 @@
 // node kit-dev/benchmarks/scoped-owner-memory.mjs <before-kit> <after-kit>
-//   --out <fresh-directory> [--inputs 1274] [--documents 256] [--bullets 80]
+//   --out <fresh-directory> [--units 2|6 --overlap distinct|shared] [--inputs 1274] [--documents 256] [--bullets 80]
 //   [--input-bytes 11728] [--timeout-ms 240000] [--budget-ms 1200000]
 //   [--heap-mb 256] [--diagnostics] [--fixture fixture.json] [--fixture-only]
+// Without --units use the original #331 corpus. For #370 compare --units 2,
+// --units 6 --overlap distinct, --units 6 --overlap shared at the same scale.
+// The first two controls never change; only the other four can share evidence.
 // Default-heap ready/denied/postwork runs compare all output bytes. An optional
 // deliberately constrained-heap pair is separate evidence, not a default-heap
 // or undisclosed-consumer OOM reproduction. Every child has a hard timeout.
@@ -15,7 +18,7 @@ import { createFixture, request, environment, hash, repositoryState, DOCS, OWNER
 
 const writeJson = (file, value) => fs.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 const log = (value) => process.stderr.write(`${new Date().toISOString()} ${value}\n`);
-const USAGE = 'scoped-owner-memory.mjs <before-kit> <after-kit> --out fresh-directory [--inputs 1274] [--documents 256] [--bullets 80] [--input-bytes 11728] [--timeout-ms 240000] [--budget-ms 1200000] [--heap-mb 256] [--diagnostics] [--fixture fixture.json] [--fixture-only]';
+const USAGE = 'scoped-owner-memory.mjs <before-kit> <after-kit> --out fresh-directory [--units 2|6 --overlap distinct|shared] [--inputs 1274] [--documents 256] [--bullets 80] [--input-bytes 11728] [--timeout-ms 240000] [--budget-ms 1200000] [--heap-mb 256] [--diagnostics] [--fixture fixture.json] [--fixture-only]';
 
 function parseArgs(args) {
   assert.ok(args.length >= 2, USAGE);
@@ -24,15 +27,22 @@ function parseArgs(args) {
     const key = args[n]; assert.match(key, /^--[a-z-]+$/, USAGE); assert.ok(!Object.hasOwn(flags, key), `duplicate ${key}`);
     flags[key] = ['--fixture-only', '--diagnostics'].includes(key) ? true : args[++n]; assert.notEqual(flags[key], undefined, USAGE);
   }
-  const allowed = ['--out', '--inputs', '--documents', '--bullets', '--input-bytes', '--timeout-ms', '--budget-ms', '--heap-mb', '--diagnostics', '--fixture', '--fixture-only'];
+  const allowed = ['--out', '--units', '--overlap', '--inputs', '--documents', '--bullets', '--input-bytes', '--timeout-ms', '--budget-ms', '--heap-mb', '--diagnostics', '--fixture', '--fixture-only'];
   for (const key of Object.keys(flags)) assert.ok(allowed.includes(key), `unknown ${key}`);
   const number = (key, fallback, min) => { const value = Number(flags[key] ?? fallback);
     assert.ok(Number.isSafeInteger(value) && value >= min, `${key} must be an integer >= ${min}`); return value; };
+  const units = flags['--units'] === undefined ? undefined : number('--units', 2, 2);
+  const overlap = flags['--overlap'] ?? 'distinct';
+  if (units !== undefined) {
+    assert.ok([2, 6].includes(units), '--units must be 2 or 6');
+    assert.ok(['distinct', 'shared'].includes(overlap), USAGE);
+    assert.ok(!flags['--fixture'], 'the stored fixture already fixes its units');
+  } else assert.equal(flags['--overlap'], undefined, '--overlap requires --units');
   return { kits, out: path.resolve(flags['--out'] || fs.mkdtempSync(path.join(os.tmpdir(), 'scoped-owner-memory-'))),
     fixtureFile: flags['--fixture'] && path.resolve(flags['--fixture']), fixtureOnly: flags['--fixture-only'], diagnostics: !!flags['--diagnostics'],
     timeout: number('--timeout-ms', 240000, 1000), budget: number('--budget-ms', 1200000, 1000),
     heapMb: flags['--heap-mb'] ? number('--heap-mb', 0, 64) : null,
-    fixtureConfig: { inputs: number('--inputs', 1274, 2), documents: number('--documents', 256, 0),
+    fixtureConfig: { ...(units === undefined ? {} : { units, overlap }), inputs: number('--inputs', 1274, units ? 6 : 2), documents: number('--documents', 256, 0),
       bullets: number('--bullets', 80, 1), inputBytes: number('--input-bytes', 11728, 0) } };
 }
 
@@ -141,6 +151,35 @@ function verify(record, fixture, expected) {
   return value;
 }
 
+// --progress counters restart for each owner projection. Retain every
+// projection, including repeat inspections, not the largest cumulative total.
+function sourceDiagnostics(stderr, units) {
+  const observations = [];
+  let current;
+  for (const line of stderr.split('\n')) {
+    if (line.includes(' owner-projection:start ')) {
+      assert.ok(!current);
+      current = { units: 0, passes: 0, source_ms: [], source_heap_sampled_peak: 0 };
+    }
+    if (!current) continue;
+    const count = /owner-projection:progress .*; (units|source-passes): (\d+) /.exec(line);
+    if (count) current[count[1] === 'units' ? 'units' : 'passes'] = Number(count[2]);
+    const stage = /owner-stage:done .*; sources; elapsed_ms=([\d.]+); heap-sampled-peak=(\d+)B/.exec(line);
+    if (stage) {
+      current.source_ms.push(Number(stage[1]));
+      current.source_heap_sampled_peak = Math.max(current.source_heap_sampled_peak, Number(stage[2]));
+    }
+    if (line.includes(' owner-projection:done ')) {
+      assert.equal(current.units, units); assert.equal(current.source_ms.length, units);
+      assert.ok(current.passes >= units);
+      observations.push(current);
+      current = null;
+    }
+  }
+  assert.ok(!current && observations.length, 'expected complete owner projection diagnostics');
+  return observations;
+}
+
 async function main(args) {
   const config = parseArgs(args), { out, kits } = config;
   assert.deepEqual(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES',
@@ -193,6 +232,7 @@ async function main(args) {
       for (const side of ['before', 'after']) {
         const record = await invoke(context, side, `diagnostic-ready-${side}`, { diagnostic: true }); result.diagnostics.push(record);
         verify(record, fixture, expectedReady); assert.deepEqual(repositoryState(fixture.root), fixture.state);
+        if (fixture.config.units) record.projections = sourceDiagnostics(record.stderr, fixture.config.units);
       }
     }
     if (config.heapMb) {
@@ -207,6 +247,8 @@ async function main(args) {
     result.verified = true;
   } finally { writeJson(path.join(out, 'results.json'), result); }
   console.log(JSON.stringify({ results: path.join(out, 'results.json'), verified: result.verified, fixture,
+    ...(result.diagnostics?.[0].projections && { diagnostics: result.diagnostics.map(({ side, projections, metrics }) =>
+      ({ side, projections, peak_rss_kib: metrics.resources.maxRSS, sampled_heap_peak: metrics.sampled_peak.heapUsed })) }),
     cases: Object.fromEntries(Object.entries(result.cases).map(([name, records]) => [name, records.map(({ side, elapsed_ms, metrics }) =>
       ({ side, elapsed_ms, heap_size_limit: metrics?.heap_size_limit, peak_rss_kib: metrics?.resources.maxRSS,
         sampled_heap_peak: metrics?.sampled_peak.heapUsed }))])), constrained_heap: result.constrained_heap && {

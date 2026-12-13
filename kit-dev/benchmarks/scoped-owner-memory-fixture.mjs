@@ -30,6 +30,15 @@ export async function createFixture(kit, root, config) {
     lib('reconciliation-register'), lib('reconciliation-items'), lib('layout-profile'),
     import(pathToFileURL(path.join(kit, 'scripts/workflow-state.mjs')).href), lib('reconciliation-markdown-ast'), lib('util'),
   ]);
+  // #370 keeps the same six available inputs/effects in every matrix cell.
+  // Only the declaration changes. The requested and denied controls stay fixed;
+  // additional declarations select either the first or distinct accepted facts.
+  const pool = config.units === undefined ? 2 : 6;
+  const units = Array.from({ length: config.units ?? 2 }, (_, n) => ({
+    id: ['known', 'later'][n] ?? `sibling-${n}`,
+    source: n > 1 && config.overlap === 'shared' ? 0 : n,
+  }));
+  const rule = (n) => ['rules', 'later'][n] ?? `sibling-${n}`;
   const sizes = new Map();
   const put = (name, value) => {
     const file = path.join(root, name); fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -52,11 +61,12 @@ export async function createFixture(kit, root, config) {
   for (const target of TARGETS) put(target, 'export default null;\n');
   write('domains/memory/rules/rules.md', { artifact_id: 'MEMORY-RULES', artifact_type: 'domain-rules', domain: 'memory',
     status: 'confirmed', approved_by: 'synthetic-test-owner', approved_at: '2026-11-19', decision_id: 'synthetic-memory-rules' },
-  '## Rules\n\nPreserve the current result.\n\n## Later\n\nPreserve the pending source context.');
+  '## Rules\n\nPreserve the current result.\n\n## Later\n\nPreserve the pending source context.' +
+    Array.from({ length: pool - 2 }, (_, n) => `\n\n## Sibling ${n + 2}\n\nPreserve result ${n + 2}.`).join(''));
   write('domains/memory/screens/memory/screen-spec.md', { artifact_id: 'MEMORY-HOST', artifact_type: 'screen-spec',
     screen_id: 'MEMORY-001', domain: 'memory', route: '/memory', status: 'draft', api_required: true, screen_entry: TARGETS[0],
-    work_execution: { version: 1, units: ['known', 'later'].map((id, n) => ({ id, kind: 'behavior',
-      contracts: [`artifact:MEMORY-RULES#${n ? 'later' : 'rules'}`],
+    work_execution: { version: 1, units: units.map(({ id, source: n }) => ({ id, kind: 'behavior',
+      contracts: [`artifact:MEMORY-RULES#${rule(n)}`],
       sources: [{ input_id: inputId(n), items: ['01'], source_refs: [inputRef(n)] }],
       api_candidates: [{ method: 'GET', path: '/memory/results' }],
     })) } }, '## Notes\n\nSynthetic single-owner request.\n\n## API Candidates\n\n' +
@@ -79,11 +89,11 @@ export async function createFixture(kit, root, config) {
     value += padding.repeat(Math.ceil(Math.max(0, config.inputBytes - value.length) / padding.length));
     firstInputBody ??= splitFrontmatter(value).body;
     inputBytes += Buffer.byteLength(value); put(`${DOCS}/inputs/_multi/${inputId(n)}.md`, value);
-    summaries.push(n < 2 ? [inputId(n), 'meeting', 'simple-update×1', n ? 'partially-reconciled' : 'reconciled',
-      n ? 'pending' : 'accepted', 'artifact:MEMORY-RULES', '-', '-']
+    summaries.push(n < pool ? [inputId(n), 'meeting', 'simple-update×1', n === 1 ? 'partially-reconciled' : 'reconciled',
+      n === 1 ? 'pending' : 'accepted', 'artifact:MEMORY-RULES', '-', '-']
       : [inputId(n), 'meeting', 'reject-input', 'reconciled', 'rejected', '-', '-', '-']);
-    items.push(n < 2 ? [inputId(n), '01', 'compatible-fact', 'simple-update', 'update',
-      `artifact:MEMORY-RULES#${n ? 'later' : 'rules'}`, inputRef(n), 'inherit', 'statement', 'inherit']
+    items.push(n < pool ? [inputId(n), '01', 'compatible-fact', 'simple-update', 'update',
+      `artifact:MEMORY-RULES#${rule(n)}`, inputRef(n), 'inherit', 'statement', 'inherit']
       : [inputId(n), '01', 'reject', 'reject-input', 'reject', '-', inputRef(n), 'inherit', 'statement', 'inherit']);
   }
   write('_meta/reconciliation-register.md', { reconciliation_contract: 2, review_profile: 'reconcile-stage04-v1',
