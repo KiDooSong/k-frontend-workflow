@@ -1,7 +1,7 @@
 # Current Roadmap
 
-> 2026-12-13 #370: 한 owner에 선언한 모든 unit을 계속 검사하되, Reconciliation Items와 Summary의 원문·파서 행이 같은 고정 문자열 구조면 각 필드를 직접 비교한다.
-> 비표준 순회·다른 구조·불일치는 기존 직렬화 대조를 거친다. 단일 요청에서 형제 unit 수와 근거 공유 여부를 분리해 검사했다. 실제 소비자 환경의 OOM 해소는 확인하지 않았다.
+> 2026-12-13 #370: 한 owner에 선언한 모든 unit을 검사할 때 Register의 짧은 필드명을 반복해서 UTF-8로 변환하지 않도록 `canonicalJson`의 키 비교 비용을 줄였다.
+> 양쪽 키가 64자 이하면 ASCII 접두부만 직접 비교하고, 비ASCII를 만나거나 키가 더 길면 기존 바이트 비교를 사용한다. 원문과 파서 행의 전체 직렬화·대조, 필드·배열 순회, 일반 경로 정렬은 그대로 유지한다. 실제 소비자 환경의 OOM 해소는 확인하지 않았다.
 > 재현: [합성 benchmark](benchmarks/scoped-owner-memory.mjs), [판정 동등성과 측정 기록](temp/runs/scoped-owner-siblings-370.md).
 
 > 2026-12-01 PR #369 재리뷰 보완: `flatMap` 기준 identity는 현재 data descriptor가 native임을 확인한 시점에 확보한다. 모듈 import 전 wrapper·accessor가 설치돼도 정상 복원 뒤 새 구문·작성 뷰를 재사용하고 공개 편집을 보존한다. 이전 미인증 결과를 재인증하지 않는다.

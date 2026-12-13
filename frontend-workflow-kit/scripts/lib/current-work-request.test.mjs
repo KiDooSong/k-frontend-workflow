@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { CURRENT_WORK_INPUT_LIMIT as LIMIT, readCurrentBytes, readJson, strictJson, normalizeWorkRequest, digest } from './current-work-request.mjs';
+import { CURRENT_WORK_INPUT_LIMIT as LIMIT, readCurrentBytes, readJson, strictJson, normalizeWorkRequest, canonicalJson, digest, hashBytes } from './current-work-request.mjs';
 
 const request = () => ({ version: 1, origin_inputs: [], requests: [{ owner: 'screen:DEMO-001', authority: 'current', requested_mode: 'rough-fixture-ui', targets: [{ path: 'src/demo.tsx', change: 'M' }] }] });
 function file(t, contents = JSON.stringify(request())) {
@@ -185,4 +185,46 @@ test('request digest includes all origins and normalizes key and set order', () 
   assert.equal(digest(a), digest(normalizeWorkRequest(value)));
   value.origin_inputs.push({ input_id: 'IN-20260910-figma-001', source_refs: [] });
   assert.notEqual(digest(a), digest(normalizeWorkRequest(value)));
+});
+
+test('#370 canonical JSON preserves UTF-8 byte ordering, replacement ties and ordered values', () => {
+  const prefix = 'p'.repeat(63);
+  const names = [
+    ...Array.from({ length: 128 }, (_, n) => `key:${String.fromCharCode(n)}`),
+    '', 'key:', 'key', 'KEY', '10', '2', '__proto__', '한글',
+    prefix, prefix + 'a', prefix + 'z', prefix + 'aa', prefix + 'ä',
+    'apple😀', 'zebra😀', 'a\ue000', 'a\u{10000}', 'a\u{10ffff}',
+    'a\ud800', 'a\ufffd', 'a\udfff', 'a\ud801', 'a\ud800x', 'a\ufffdx',
+  ];
+  const bytes = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+  for (const keys of [names, [...names].reverse()]) {
+    const row = Object.fromEntries(keys.map((key, i) => [key, i]));
+    const cells = [row, null, [false, '01', '02', '01']];
+    const sorted = Object.fromEntries(Object.keys(row).sort(bytes).map((key) => [key, row[key]]));
+    const expected = JSON.stringify({ cells: [sorted, null, [false, '01', '02', '01']] });
+    const value = { missing: undefined, cells };
+    assert.equal(canonicalJson(value), expected);
+    assert.equal(digest(value), hashBytes(expected));
+    assert.deepEqual(Object.keys(row), Object.keys(Object.fromEntries(keys.map((key, i) => [key, i]))));
+  }
+});
+
+test('#370 Register fields: skip repeated key encodings, not row serialization or cell checks', (t) => {
+  const item = { inputId: 'input', item: '01', basis: 'fact', classification: 'update', effect: 'update',
+    target: 'rule', evidence: 'fact 1', sourceRef: 'inherit', sourceUnit: 'statement', capturedAt: 'inherit' };
+  const summary = { inputId: 'input', source: 'meeting', classification: 'update', reconcileStatus: 'reconciled',
+    result: 'accepted', touched: 'rule', created: '-', supersedes: '-' };
+  const fields = new Set([...Object.keys(item), ...Object.keys(summary)]);
+  const from = Buffer.from;
+  let encodings = 0;
+  t.mock.method(Buffer, 'from', function (value, ...args) {
+    if (fields.has(value)) encodings++;
+    return from.call(this, value, ...args);
+  });
+  const rows = [item, summary, { ...item }];
+  const encoded = canonicalJson(rows);
+  assert.deepEqual(JSON.parse(encoded), rows);
+  assert.notEqual(encoded, canonicalJson([summary, item, item]));
+  assert.notEqual(encoded, canonicalJson([item, summary, { ...item, evidence: 'fact 2' }]));
+  assert.equal(encodings, 0);
 });

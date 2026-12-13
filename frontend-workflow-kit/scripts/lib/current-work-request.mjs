@@ -12,12 +12,27 @@ export class CurrentWorkError extends Error {
 }
 export const own = (value, key) => Object.prototype.hasOwnProperty.call(value || {}, key);
 export const byteCompare = (a, b) => Buffer.compare(Buffer.from(a), Buffer.from(b));
+
+// #370: canonicalizing each Register row sorts the same short field names.
+// Compare a bounded ASCII prefix directly: each such code unit is exactly one
+// UTF-8 byte. Leave non-ASCII (including malformed surrogates), long keys and
+// non-string values to the original comparator. No change to other byte sorts.
+function compareJsonKeys(a, b) {
+  if (typeof a !== 'string' || typeof b !== 'string' || a.length > 64 || b.length > 64) return byteCompare(a, b);
+  for (let i = 0; i < a.length && i < b.length; i++) {
+    const left = a[i], right = b[i];
+    if (left > '\x7f' || right > '\x7f') return byteCompare(a, b);
+    if (left !== right) return left < right ? -1 : 1;
+  }
+  return a.length === b.length ? 0 : a.length < b.length ? -1 : 1;
+}
+
 export const hashBytes = (bytes) => `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 export function canonicalJson(value) {
   function sort(v) {
     if (Array.isArray(v)) return v.map(sort);
     if (v && typeof v === 'object') return Object.fromEntries(Object.keys(v)
-      .filter((key) => v[key] !== undefined).sort(byteCompare).map((key) => [key, sort(v[key])]));
+      .filter((key) => v[key] !== undefined).sort(compareJsonKeys).map((key) => [key, sort(v[key])]));
     return v;
   }
   return JSON.stringify(sort(value));

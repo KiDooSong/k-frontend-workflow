@@ -1,8 +1,7 @@
 // D source/effect resolution on one immutable snapshot, not coverage or authority.
 // Keep raw-input hashing separate from the future human-owned R1 scope digest.
 import path from 'node:path';
-import { types } from 'node:util';
-import { ordinaryArrayTraversal, reuseStableSyntax } from './syntax-traversal.mjs';
+import { reuseStableSyntax } from './syntax-traversal.mjs';
 import { splitFrontmatter } from './util.mjs';
 import { resolveInputArtifact, resolveInputEvidence, parseInputEvidenceRef } from './provenance.mjs';
 import { parseReconciliationMarkdown, sharedReconciliationReferenceView, withReconciliationSyntax,
@@ -22,30 +21,6 @@ const lf = (text) => text.replace(/\r\n|\r/g, '\n');
 const itemFields = ['inputId', 'item', 'basis', 'classification', 'effect', 'target', 'evidence', 'sourceRef', 'sourceUnit', 'capturedAt'];
 const summaryFields = ['inputId', 'source', 'classification', 'reconcileStatus', 'result', 'touched', 'created', 'supersedes'];
 const rowObjects = (table, fields) => table.cells.map((cells) => Object.fromEntries(fields.map((field, i) => [field, cells[i]])));
-
-// #370: these two private projections normally produce dense ordered arrays
-// of fixed-schema string records. Compare those cells directly, without sorting
-// and serializing both full tables per pass. A custom traversal can restore
-// itself but leave a proxy, accessor or own map behind. Do not consume hooks
-// during the fast-path check; defer unusual representations to canonicalJson.
-const plainRows = (rows) => !types.isProxy(rows) && Array.isArray(rows) &&
-  Object.getPrototypeOf(rows) === Array.prototype && !Object.hasOwn(rows, 'map') && !Object.hasOwn(rows, 'constructor');
-const plainRow = (row, fields) => row && typeof row === 'object' && !types.isProxy(row) &&
-  Object.getPrototypeOf(row) === Object.prototype && Object.keys(row).length === fields.length;
-function sameRegisterRows(raw, parsed, fields) {
-  const fallback = () => canonicalJson(raw) === canonicalJson(parsed);
-  if (!ordinaryArrayTraversal() || !plainRows(raw) || !plainRows(parsed) || raw.length !== parsed.length) return fallback();
-  for (let i = 0; i < raw.length; i++) {
-    const a = Object.getOwnPropertyDescriptor(raw, i)?.value;
-    const b = Object.getOwnPropertyDescriptor(parsed, i)?.value;
-    if (!plainRow(a, fields) || !plainRow(b, fields)) return fallback();
-    for (const key of fields) {
-      const left = Object.getOwnPropertyDescriptor(a, key), right = Object.getOwnPropertyDescriptor(b, key);
-      if (!left?.enumerable || !right?.enumerable || typeof left.value !== 'string' || left.value !== right.value) return fallback();
-    }
-  }
-  return true;
-}
 
 // A graph can borrow only the immutable raw syntax its own source resolver has
 // already selected. Exact-body lookup supplies no file observation or metadata
@@ -159,8 +134,8 @@ export function createScopedSourceResolver({ inputArtifacts, registerFile, targe
     const rows = rowObjects(summaryTable, summaryFields);
     // Raw cells and the existing v2 projection must agree. Markdown wrappers or
     // comments cannot turn an invalid source token into a valid ID/effect/target.
-    if (!sameRegisterRows(items, parseReconciliationItems(record.body).rows, itemFields) ||
-        !sameRegisterRows(rows, record.rows, summaryFields)) {
+    if (canonicalJson(items) !== canonicalJson(parseReconciliationItems(record.body).rows) ||
+        canonicalJson(rows) !== canonicalJson(record.rows)) {
       fail('SW-SOURCE-RAW', 'raw canonical rows differ from the existing parser projection');
     }
     reconciliation = { file, items, rows, warnings: result.warnings.map((entry) => ({ file: relativeFile(entry.file), message: entry.message })) };
