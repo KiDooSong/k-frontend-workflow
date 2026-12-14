@@ -61,6 +61,9 @@ export function baselineArtifactIndex(docsRoot) {
 const uncertaintyScopes = (profile) => profile?.uncertainty_scopes?.length ? { uncertainty_scopes: profile.uncertainty_scopes.map((check) =>
   ({ uncertainty: check.uncertainty, status: check.status, scope_source: check.scope_source, blocking_units: check.blocking_units })) } : {};
 
+const sourceTargetDiagnostics = (profile) => profile?.coverage?.source_target_diagnostics?.length
+  ? { source_target_diagnostics: profile.coverage.source_target_diagnostics } : {};
+
 function evidenceSummary(result) {
   const profile = result.owner_result.profile, decisions = result.owner_result.decision_scopes;
   return stable({
@@ -72,10 +75,12 @@ function evidenceSummary(result) {
     decisions: decisions.checks.map((check) => ({ decision: check.decision, status: check.status,
       scope_source: check.scope_source, blocking_units: check.blocking_units })),
     ...uncertaintyScopes(profile),
+    ...sourceTargetDiagnostics(profile),
     hosts: (result.host_result?.hosts || []).map((host) => ({ owner: host.owner, unit: host.unit, adopted: host.adopted,
       host_satisfied: host.host_satisfied, consent: host.consent,
       ...(host.profile?.coverage?.legacy_connections?.length ? { legacy_sources: host.profile.coverage.legacy_connections } : {}),
-      ...uncertaintyScopes(host.profile) })),
+      ...uncertaintyScopes(host.profile),
+      ...sourceTargetDiagnostics(host.profile) })),
   });
 }
 

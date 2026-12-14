@@ -1086,6 +1086,22 @@ packets and serialized verdicts are not authority. For each scoped request:
   below; the summary-only connection does not admit Items or explain a request
   origin by itself. History from before adoption has no later re-apply path,
   so its Result is reported, not gated.
+  When an input is inferred only from document frontmatter and still has
+  `source-effect-unconnected`, the JSON also reports an optional
+  `evidence.source_target_diagnostics` entry (an adopted host's under its
+  `evidence.hosts` entry):
+
+  | Reason | Observation |
+  | --- | --- |
+  | `no-declared-items` | No current v2 Item is declared for the input. |
+  | `declared-exact-targets-no-direct-overlap` | The declared targets resolve to exact rows, but none directly overlaps the unit's current evidence selections. |
+  | `historical-target-fallback` | A declared target falls back to a surviving section or document. |
+  | `declared-targets-not-exact` | At least one declared target is not an exact row, without a historical fallback. |
+
+  These are observations about target resolution, not proof of reconciliation
+  completeness, transitive disjointness, reviewed routing, or an exclusion.
+  The same blocker, request-origin checks, selected effects and binding basis
+  remain in force. No additional evidence is read to produce the diagnostic.
 - **Screen mapping evidence** — a Figma mapping that a screen unit lists in its
   own `contracts`, or the screen's own opted-in mapping (same `screen_id` and domain,
   `provenance_contract: 1`), selected as a whole document, `#component-mapping`
