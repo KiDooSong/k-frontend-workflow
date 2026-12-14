@@ -425,7 +425,9 @@ process.on('exit', () => fs.writeFileSync(${JSON.stringify(countsFile)}, JSON.st
     // A unit construction reads this policy once initially and once in its own
     // final audit. The profile's applicability therefore needs one pair, rather
     // than the three pairs from independently rebuilding boundary/relations.
-    // Coverage retains its independent boundary and is excluded above.
+    // The profile's initial projection supplies the boundary to coverage
+    // and paths, and the complete closure to the Decision inspection.
+    assert.equal(counts.unitProjectionPolicyReads, 2, 'one unit build per owner, not per prerequisite');
     assert.equal(counts.profileApplicabilityPolicyReads, 2,
       'the profile applicability must construct its units once while retaining the final policy audit');
     return { report, ...counts };
@@ -547,6 +549,10 @@ for (const result of ['pending-user-decision', 'mixed']) {
     f.report(receipt); r.commit('synthetic unrelated origin routing attachment');
     const out = f.run(f.request(true, '02')); assert.equal(out.ready, true, JSON.stringify(out.denials));
     assert.deepEqual(out.requests[0].evidence.coverage, []);
+    const routed = r.cli('workflow-run.mjs', f.request(true, '02'), '--json', '--progress');
+    assert.equal(r.json(routed).state, 'HALT_READY_FOR_WORK');
+    assert.equal(routed.stderr.match(/owner-projection:start/g)?.length, 1,
+      'the no-effect receipt must consume the same complete owner closure');
     f.report({ ...receipt, origin_source_refs: [] }); r.commit('synthetic mismatched routing scope');
     const wrongScope = f.run(f.request(true, '02')); assert.equal(wrongScope.ready, false);
     assert.ok(wrongScope.denials.some((entry) => entry.code === 'origin-input-unreconciled' && entry.reasons.includes('origin-scope-mismatch')));

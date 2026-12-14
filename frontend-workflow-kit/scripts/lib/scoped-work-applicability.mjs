@@ -37,6 +37,14 @@ export function resolveScopedSnapshotApplicabilityProjection(options = {}) {
 // observations alive until every binding has been evaluated. These observations
 // are not authority/basis fields and must not widen the public read_set.
 export function createScopedSnapshotApplicabilitySession(options = {}) {
+  const { resolved, verify } = applicabilityProjection(options, true);
+  return { resolved, verify };
+}
+
+// Keep only the original boundary files alongside the final closure. The
+// original owners, units and ownership are used by concrete path checks, not
+// the preliminary Decision graph or an expanded applicability read set.
+export function createScopedSnapshotOwnerSession(options) {
   return applicabilityProjection(options, true);
 }
 
@@ -87,8 +95,9 @@ function resolveApplicabilityProjection(options, snapshot) {
   }
   const unapplied = withScopedProjectionStage('candidates', () => unappliedRows(options, current.projection, current.unaudited));
   audit(unapplied.read_set);
+  const verifyUnits = session?.verify;
   const verify = () => withScopedProjectionStage('audit', () => {
-    session?.verify();
+    verifyUnits?.();
     for (const entry of files.values()) {
       const file = canonicalRepositoryPath(projectRoot, entry.file, { required: true, type: 'file', label: 'scoped applicability' });
       if (hashBytes(readCurrentBytes(file.absolute, 'scoped applicability')) !== entry.sha256) fail('snapshot changed after relation closure');
@@ -97,7 +106,9 @@ function resolveApplicabilityProjection(options, snapshot) {
   });
   verify();
   const projection = { ...current.projection, unapplied_relations: unapplied.unapplied };
-  return { resolved: { projection: { ...projection, ownership }, read_set: scopeSet([...files.values()]), unaudited: current.unaudited,
+  const pathBoundary = { projection: { owners: unitProjection.owners, units: unitProjection.units, ownership },
+    read_set: boundary.read_set };
+  return { boundary: pathBoundary, resolved: { projection: { ...projection, ownership }, read_set: scopeSet([...files.values()]), unaudited: current.unaudited,
     ...(current.target_fallbacks ? { target_fallbacks: current.target_fallbacks } : {}) }, verify };
 }
 

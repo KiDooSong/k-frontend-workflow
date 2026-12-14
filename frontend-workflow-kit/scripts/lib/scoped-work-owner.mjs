@@ -17,8 +17,8 @@ export function inspectScopedOwner(options = {}) {
   return inspectOwner(options, false);
 }
 
-// The execution adapter owns this raw Git baseline. Profile and Decision
-// inspections each own their reuse; path checks and every final audit stay local.
+// Only the execution adapter can share its owner projection across these
+// inspections. Direct calls still resolve independently, as do all final audits.
 export function inspectScopedSnapshotOwner(options = {}) {
   return inspectOwner(options, true);
 }

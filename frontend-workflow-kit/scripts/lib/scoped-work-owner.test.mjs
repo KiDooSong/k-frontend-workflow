@@ -6,7 +6,8 @@ import path from 'node:path';
 import { splitFrontmatter } from './util.mjs';
 import { buildReconciliationTargetIndex } from './reconciliation-target-index.mjs';
 import { resolveScopedBindingBasis } from './scoped-work-basis.mjs';
-import { inspectScopedOwner } from './scoped-work-owner.mjs';
+import { inspectScopedOwner, inspectScopedSnapshotOwner } from './scoped-work-owner.mjs';
+import { prepareScopedSourceInputs } from './scoped-work-source-inputs.mjs';
 
 const OWNER = 'screen:RESULT-001', ROOT = 'src/features/result', ENTRY = `${ROOT}/screens/RESULT-001.tsx`;
 const HOME = 'global/open-decisions.md', REF = 'decision:D-ONE@open-decision-register';
@@ -161,4 +162,21 @@ test('D owner: API-dependent behavior pins contract files and directory membersh
   assert.ok(out.directory_read_set.some((entry) => entry.file === 'contracts' &&
     entry.entries.some(([name, kind]) => name === 'result.ts' && kind === 'file')));
   assert.deepEqual(fs.readFileSync(target), before); noGrant(out);
+});
+
+test('prepared inputs do not authorize reuse of a standalone caller’s mutable target index', (t) => {
+  const f = fixture(t);
+  for (const inspect of [inspectScopedOwner, inspectScopedSnapshotOwner]) {
+    const options = { ...f.options(), inputArtifacts: prepareScopedSourceInputs([]) };
+    let changed = false;
+    options.targets = [{ change: 'A', get path() {
+      if (!changed) {
+        changed = true;
+        options.targetIndex.artifacts.get('RULES').body += '\nChanged index.';
+      }
+      return ENTRY;
+    } }];
+    assert.throws(() => inspect(options), /evidence differs|snapshot|indexed/);
+    assert.ok(changed);
+  }
 });

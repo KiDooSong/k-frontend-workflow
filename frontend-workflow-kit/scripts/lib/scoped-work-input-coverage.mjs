@@ -3,6 +3,7 @@
 // a reviewer nor resolves an OD, grants a path or verifies a human scope change.
 import path from 'node:path';
 import { splitFrontmatter } from './util.mjs';
+import { verifiedScopedOwnerSession } from './scoped-work-composition.mjs';
 import { canonicalRepositoryPath } from './artifact-path.mjs';
 import { loadLayoutProfile } from './layout-profile.mjs';
 import { normalizeWorkOrigins, readCurrentBytes, hashBytes } from './current-work-request.mjs';
@@ -35,7 +36,8 @@ function compareReceipt(receipt, basis) {
     : receipt.origin_relation === 'no-effect-on-unit' ? 'routing-only' : 'current' };
 }
 
-export function inspectScopedInputCoverage({ origin_inputs, coverage_reports = [], ...options } = {}) {
+export function inspectScopedInputCoverage(request = {}) {
+  const { origin_inputs, coverage_reports = [], ...options } = request;
   if (Object.hasOwn(options, 'receipts')) fail('in-memory receipts cannot replace selected review files');
   const origins = normalizeWorkOrigins(origin_inputs);
   const { owner, unit, projectRoot, targetIndex, inputArtifacts = [], registerFile, kitRoot, layoutFile } = options;
@@ -53,7 +55,8 @@ export function inspectScopedInputCoverage({ origin_inputs, coverage_reports = [
   audit(reports.read_set);
   // Pin the actual policy/layout/preset/manifest before using role-sensitive
   // API selections. No caller-provided layout function is an authority source.
-  const boundary = resolveScopedBoundaryProjection(options); audit(boundary.read_set);
+  const session = verifiedScopedOwnerSession(request);
+  const boundary = session?.boundary ?? resolveScopedBoundaryProjection(options); audit(boundary.read_set);
   const layout = loadLayoutProfile({ kitRoot: kitRoot || projectRoot, flags: { layout: layoutFile } });
   const relations = resolveScopedSourceRelations({ ...options, layout }); audit(relations.read_set);
   const args = { targetIndex, inputArtifacts, projectRoot };
@@ -104,7 +107,11 @@ export function inspectScopedInputCoverage({ origin_inputs, coverage_reports = [
 
   let applicability;
   function actualRelations() {
-    if (!applicability) { applicability = resolveScopedApplicabilityProjection(options); audit(applicability.read_set); }
+    if (!applicability) {
+      // Only a routing receipt consumes the wider applicability read set.
+      session?.verify();
+      applicability = session?.resolved ?? resolveScopedApplicabilityProjection(options); audit(applicability.read_set);
+    }
     return applicability.projection;
   }
   function inspectRouting(receipt, origin) {
@@ -194,6 +201,7 @@ export function inspectScopedInputCoverage({ origin_inputs, coverage_reports = [
     if (!accepted) denials.push({ code: 'origin-input-unreconciled', owner, unit, input_id: origin.input_id, reasons: result.reasons });
   }
   for (const entry of [...reads.values()]) read(entry.file, entry.sha256);
+  session?.verify();
   return { owner, unit, sources, origin_inputs: evaluatedOrigins, pending_connections: relations.pending_connections,
     legacy_connections: relations.legacy_connections,
     ...(relations.source_target_diagnostics ? { source_target_diagnostics: relations.source_target_diagnostics } : {}),
