@@ -477,11 +477,15 @@ function resolveSourceRelations({ owner, unit, targetIndex, inputArtifacts = [],
       touched_artifacts: summary.touched, created_items: summary.created, supersedes: summary.supersedes, row: row.line },
     input_sha256: read(found.artifact.file).sha256 };
   }
-  const legacyConnections = [];
-  function witnesses(target, historicalRow = null) {
+  const legacyConnections = [], targetDiagnostics = [];
+  function witnesses(target, historicalRow = null, observeResolution) {
     const parsed = parseTargetRef(target);
-    if (!parsed || ['none', 'input'].includes(parsed.kind)) return [];
+    if (!parsed || ['none', 'input'].includes(parsed.kind)) {
+      observeResolution?.('not-exact');
+      return [];
+    }
     const record = historicalRow ? refs.historicalTarget(target) : refs.contract(target); document(record);
+    observeResolution?.(record.historical_target ? 'fallback' : record.selection.type === 'row' ? 'exact' : 'not-exact');
     if (historicalRow && record.historical_target) {
       const file = path.isAbsolute(registerFile) ? path.relative(projectRoot, registerFile).split(path.sep).join('/') : registerFile;
       const warning = scopedHistoricalTargetWarning(record, historicalRow, file);
@@ -491,13 +495,29 @@ function resolveSourceRelations({ owner, unit, targetIndex, inputArtifacts = [],
   }
   for (const connection of inferred.values()) {
     const anchor = connection.ref ? inputNode(connection.ref) : null;
-    const matches = rows.filter((row) => row.inputId === connection.input_id &&
-      ((!requireEffects && anchor) || witnesses(row.target, row).length) &&
+    // Explain the existing negative result without computing new dependencies,
+    // reading new files, or using the diagnostic as positive coverage.
+    const inputId = connection.input_id;
+    const explain = requireEffects && !anchor &&
+      [...origins.get(inputId).values()].every((source) => source.kind === 'canonical-input');
+    let candidates = 0, hasFallback = false, hasNonRow = false;
+    const observeResolution = explain ? (resolution) => {
+      candidates += 1;
+      hasFallback ||= resolution === 'fallback';
+      hasNonRow ||= resolution === 'not-exact';
+    } : undefined;
+    const matches = rows.filter((row) => row.inputId === inputId &&
+      ((!requireEffects && anchor) || witnesses(row.target, row, observeResolution).length) &&
       (!anchor || overlaps(anchor, inputNode(row.evidence))));
     if (!matches.length) {
       const summary = legacyConnection(connection);
       if (summary) legacyConnections.push(summary);
-      else pending.push({ input_id: connection.input_id, ref: connection.ref, reason: 'source-effect-unconnected' });
+      else {
+        pending.push({ input_id: inputId, ref: connection.ref, reason: 'source-effect-unconnected' });
+        if (explain) targetDiagnostics.push({ input_id: inputId,
+          reason: !candidates ? 'no-declared-items' : hasFallback ? 'historical-target-fallback'
+            : hasNonRow ? 'declared-targets-not-exact' : 'declared-exact-targets-no-direct-overlap' });
+      }
       continue;
     }
     const out = selected(connection.input_id);
@@ -546,6 +566,7 @@ function resolveSourceRelations({ owner, unit, targetIndex, inputArtifacts = [],
     { required: false, type: 'file', label: 'scoped source register' }).exists) fail('register appeared during source projection');
   return { owner, unit, sources: scopedEvidenceSet(resolved), pending_connections: scopeSet(pending),
     legacy_connections: scopeSet(legacyConnections),
+    ...(targetDiagnostics.length ? { source_target_diagnostics: scopeSet(targetDiagnostics) } : {}),
     inferred_sources: scopeSet([...inferred.values()]), native_inputs: scopeSet([...nativeInputs.values()]),
     contracts: graph, contract_hashes: contractHashes, read_set: scopeSet([...reads.values()]),
     ...(fallbacks.size ? { target_fallbacks: scopeSet([...fallbacks.values()]) } : {}) };

@@ -348,3 +348,81 @@ test('H3 CLI: malformed Decision IDs without outgoing references fail closed lik
     assert.equal(result.status, 2); assert.match(result.stderr, /cannot form a scoped decision reference/);
   }
 });
+
+const OLD_INPUT = 'IN-20261023-meeting-001', OLD_REF = `input:${OLD_INPUT}#extracted-facts/01`;
+const SCREEN_SPEC = 'domains/example/screens/example/screen-spec.md';
+const LOOKUP = 'artifact:SCREEN#interaction-matrix/LOOKUP';
+const EDIT = 'artifact:SCREEN#interaction-matrix/EDIT';
+
+test('native source diagnostics distinguish declared exact disjoint targets from missing or imprecise Items without changing the gate', async (t) => {
+  const exact = 'declared-exact-targets-no-direct-overlap';
+  const variants = [
+    ['disjoint', false, exact], ['overlap', true], ['whole', false, 'declared-targets-not-exact'],
+    ['retired', false, 'historical-target-fallback'], ['retired-overlap', true],
+    ['partial', false, exact], ['mixed', false, exact], ['missing', false, 'no-declared-items'],
+    ['duplicate', false], ['typed', false], ['unit-source', false], ['request-origin', false, exact],
+    ['transitive', true],
+  ];
+  for (const [variant, ready, diagnosis] of variants) await t.test(variant, (ctx) => {
+    const f = fixture(ctx);
+    f.write('other.md', { artifact_id: 'OTHER', artifact_type: 'domain-rules', domain: 'other', status: 'draft' },
+      '## Rules\n'+table(['ID', 'Behavior'], [['ADMIN', 'Other surface']]));
+    const addInput = (id, fact) => f.write(`inputs/${id}.md`,
+      { input_id: id, input_type: 'meeting', source_type: 'meeting', source_ref: `meeting:synthetic-${id}`,
+        captured_at: '2026-10-24T00:00:00Z', captured_by: 'test', status: 'captured',
+        affected_domains: ['example'], affected_screens: ['EXAMPLE-001'] },
+      '## Extracted Facts\n- '+fact+'\n', f.inputs);
+    addInput(INPUT, 'Use the lookup action.');
+    addInput(OLD_INPUT, 'Change the edit action and another surface.');
+    f.edit(SCREEN_SPEC, (doc) => {
+      Object.assign(doc.fm, { status: 'confirmed', approved_by: 'synthetic-test-owner',
+        approved_at: '2026-10-24', decision_id: 'fixture-lookup', sources: [{ type: 'input', ref: OLD_INPUT }] });
+      const unit = doc.fm.work_execution.units[0];
+      unit.contracts = [LOOKUP];
+      unit.sources = [{ input_id: INPUT, items: ['01'], source_refs: [REF] },
+        ...(variant === 'unit-source' ? [{ input_id: OLD_INPUT, items: ['01'], source_refs: [OLD_REF] }] : [])];
+      doc.body = '## Interaction Matrix\n'+table(['ID','User Action','Trigger','Result','Result Type','Target','Params','Analytics Event'], [
+        ['LOOKUP','Lookup','press',variant === 'typed' ? OLD_REF : variant === 'transitive' ? 'artifact:OTHER#rules/ADMIN' : 'Read results','state','result','-','-'],
+        ['EDIT','Edit','press','Edit settings','state','editor','-','-'],
+        ...(variant === 'duplicate' ? [['EDIT','Other','press','Alternate','state','alternate','-','-']] : []),
+      ]);
+    });
+    const sibling = variant === 'whole' ? 'artifact:OTHER' : 'artifact:OTHER#rules/ADMIN';
+    const target = variant === 'overlap' ? LOOKUP : variant === 'retired-overlap' ? 'artifact:SCREEN#interaction-matrix/GONE'
+      : variant === 'retired' ? 'artifact:OTHER#rules/GONE' : EDIT;
+    const targets = [target, sibling];
+    const old = variant === 'missing' ? [] : [[OLD_INPUT,'meeting','simple-update',
+      variant === 'partial' ? 'partially-reconciled' : 'reconciled',
+      variant === 'mixed' ? 'mixed' : 'accepted', targets.join('; '),'-','-']];
+    const register = `${DOCS}/_meta/reconciliation-register.md`;
+    f.put(register, md({ reconciliation_contract: 2, review_profile: 'reconcile-stage04-v1', structured_since: '2026-09-01T00:00:00Z' },
+      `${table(REQUIRED_REGISTER_COLS, [...old, [INPUT,'meeting','simple-update','reconciled','accepted',LOOKUP,'-','-']])}\n\n## Reconciliation Items\n`+
+      table(REQUIRED_ITEM_COLS, [[INPUT,'01','compatible-fact','simple-update','update',LOOKUP,REF,'inherit','statement','inherit'],
+        ...(!old.length ? [] : targets.map((ref) => [OLD_INPUT,'01','compatible-fact','simple-update','update',ref,OLD_REF,'inherit','statement','inherit']))])));
+    const work = JSON.parse(fs.readFileSync(f.work, 'utf8'));
+    work.origin_inputs = [{ input_id: INPUT, source_refs: [REF] },
+      ...(variant === 'request-origin' ? [{ input_id: OLD_INPUT, source_refs: [OLD_REF] }] : [])];
+    fs.writeFileSync(f.work, JSON.stringify(work));
+    f.init();
+    const run = f.cli('workflow-run.mjs', ['--out', path.join(f.outside, 'packet'), '--json']);
+    if (variant === 'duplicate') {
+      assert.notEqual(run.status, 0);
+      assert.match(run.stderr, /SW-REF-AMBIGUOUS/);
+      return;
+    }
+    const result = json(run);
+    assert.equal(result.ready, ready, JSON.stringify(result.denials));
+    assert.deepEqual(result.errors, []);
+    const request = result.requests[0];
+    assert.equal(request.path_authorizations[0].allowed, ready);
+    assert.deepEqual(request.evidence.source_target_diagnostics ?? [], diagnosis ? [{ input_id: OLD_INPUT, reason: diagnosis }] : []);
+    if (diagnosis) {
+      assert.ok(result.denials.some((d) => d.code === 'source-effect-unconnected' && d.input_id === OLD_INPUT));
+    }
+    if (variant === 'request-origin') {
+      assert.ok(result.denials.some((d) => d.code === 'origin-input-unreconciled' && d.input_id === OLD_INPUT &&
+        d.reasons.includes('canonical-source-unconnected')));
+    }
+    assert.equal(result.state, ready ? 'HALT_READY_FOR_WORK' : 'HALT_AMBIGUITY');
+  });
+});
