@@ -4,6 +4,8 @@
 // only when every responsible request allows it. This is not an execution permit:
 // the immutable baseline and the actual Git before/after checks stay mandatory.
 import fs from 'node:fs';
+import { isScopedExecutionBaseline } from './scoped-work-execution.mjs';
+import { createScopedSnapshotOwnerSession } from './scoped-work-applicability.mjs';
 import { canonicalRepositoryPath } from './artifact-path.mjs';
 import { ownerParts, readCurrentBytes, hashBytes, byteCompare } from './current-work-request.mjs';
 import { ScopedWorkContractError, normalizeScopedWorkRequestSyntax } from './scoped-work-request.mjs';
@@ -26,6 +28,22 @@ export function inspectScopedWorkRequests(options = {}) {
 // bytes and constructing its own indexes. No request field enables reuse.
 export function inspectScopedSnapshotWorkRequests(options = {}) {
   return inspectWorkRequests(options, true);
+}
+
+// The key is an internal per-request object, not a caller flag. No exported
+// registration function can install a projection. The profile builds it lazily
+// at its usual error/progress boundary. Subsequent consumers verify both private
+// observations and the full public read set before using either projection.
+const owners = new WeakMap();
+export function verifiedScopedOwnerSession(options) {
+  if (!owners.has(options)) return null;
+  let session = owners.get(options);
+  if (session) session.verify();
+  else {
+    session = createScopedSnapshotOwnerSession(options);
+    owners.set(options, session);
+  }
+  return session;
 }
 
 function inspectWorkRequests(options, snapshot) {
@@ -89,7 +107,15 @@ function inspectWorkRequests(options, snapshot) {
     // Every responsibility, including a surface host subrequest, keeps the same origins.
     const args = { ...resources, owner: selected.owner, unit: selected.unit, targets: selected.targets,
       origin_inputs: request.origin_inputs, coverage_reports: selected.coverage_reports };
-    const own = snapshot ? inspectScopedSnapshotOwner(args) : inspectScopedOwner(args); absorb(own);
+    let own;
+    if (snapshot && isScopedExecutionBaseline(options)) {
+      owners.set(args, null);
+      try {
+        own = inspectScopedSnapshotOwner(args);
+        owners.get(args).verify();
+      } finally { owners.delete(args); }
+    } else own = snapshot ? inspectScopedSnapshotOwner(args) : inspectScopedOwner(args);
+    absorb(own);
     if (own.owner !== selected.owner || own.unit !== selected.unit || typeof own.owner_satisfied !== 'boolean') fail('owner observation mismatch');
     let hosts = null;
     if (ownerParts(selected.owner).kind === 'surface') {

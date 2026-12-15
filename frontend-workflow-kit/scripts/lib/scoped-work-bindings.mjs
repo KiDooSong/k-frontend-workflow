@@ -6,6 +6,7 @@
 // applications (unit: null) still block every current unit of that owner.
 import path from 'node:path';
 import { splitFrontmatter } from './util.mjs';
+import { verifiedScopedOwnerSession } from './scoped-work-composition.mjs';
 import { canonicalRepositoryPath } from './artifact-path.mjs';
 import { readCurrentBytes, hashBytes } from './current-work-request.mjs';
 import { decodeGitUtf8 } from './visual-refresh-git-objects.mjs';
@@ -128,10 +129,10 @@ export function inspectScopedDecisionBindings(options = {}) {
 
 // Internal execution-baseline entry. Only prepareScopedWork's owned raw tree
 // reaches this path; mutable standalone inspectors retain independent passes.
-// Each call resolves this owner's complete applicability once, then rechecks
+// The owned transaction or this call resolves applicability once and rechecks
 // both public files and private validation/absence observations before reuse.
 export function inspectScopedSnapshotDecisionBindings(options = {}) {
-  const session = createScopedSnapshotApplicabilitySession(options);
+  const session = verifiedScopedOwnerSession(options) ?? createScopedSnapshotApplicabilitySession(options);
   const inspection = decisionInspection(options, session.resolved, null, session.verify);
   inspection.verify();
   session.verify();

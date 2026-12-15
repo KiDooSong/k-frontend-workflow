@@ -84,6 +84,14 @@ function evidenceSummary(result) {
   });
 }
 
+// Only the private composition arguments created here identify an active
+// materialized baseline. Neither a prepared input list nor an artifact index
+// supplied to a public inspector implies ownership of that caller's objects.
+const ownedBaselines = new WeakSet();
+export function isScopedExecutionBaseline(options) {
+  return ownedBaselines.has(options);
+}
+
 export function prepareScopedWork({ work, root, docs, src, policy, manifest, layout, ci } = {}) {
   const ctx = resolveProjectRoot(root);
   const { workPath, physicalWorkPath, parsed } = readWorkRequestFile(ctx, work);
@@ -156,13 +164,17 @@ export function prepareScopedWork({ work, root, docs, src, policy, manifest, lay
     // loaded bodies, Evidence observations and source/register checks stay private.
     const preparedInputs = prepareScopedSourceInputs(inputArtifacts);
     workflowProgress('baseline-inputs:done');
-    const composition = inspectScopedSnapshotWorkRequests({
+    const inspection = {
       request: parsed.value, projectRoot: baselineRoot, docsDir: docsRoot, kitRoot: baselineKitRoot,
       policyFile: resources.policy.baseline, layoutFile: resources.layout.baseline, manifestFile: resources.manifest.baseline,
       ...(resources.policy_overlay ? { policyOverlayFile: resources.policy_overlay.baseline } : {}),
       registerFile, ...(resources.ci ? { ciFile: resources.ci.baseline } : {}),
       targetIndex: index.targetIndex, inputArtifacts: preparedInputs, srcDir: resources.src.baseline,
-    });
+    };
+    let composition;
+    ownedBaselines.add(inspection);
+    try { composition = inspectScopedSnapshotWorkRequests(inspection); }
+    finally { ownedBaselines.delete(inspection); }
 
     // The authority read set joins C's resources/inventories with every file the
     // scoped evaluation actually read. The backstop requires them unchanged.

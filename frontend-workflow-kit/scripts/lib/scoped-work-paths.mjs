@@ -1,6 +1,7 @@
 // Concrete B §8 ownership/role prerequisites, not an execution permit. Profile,
 // Decision scope, every host/co-owner and original Git snapshots remain separate.
 import fs from 'node:fs';
+import { verifiedScopedOwnerSession } from './scoped-work-composition.mjs';
 import { canonicalRepositoryPath } from './artifact-path.mjs';
 import { hasGeneratedOwnershipHeader } from './generated-ownership.mjs';
 import { normalizeWorkTargets, ownerParts, readCurrentBytes, hashBytes } from './current-work-request.mjs';
@@ -26,7 +27,9 @@ export function inspectScopedPaths(options = {}) {
     if (issue) fail(issue);
     if (!['A', 'M', 'D'].includes(target.change)) fail('regular file A/M/D only; original Git validation is still required');
   }
-  const observed = resolveScopedBoundaryProjection(options);
+  // Only the boundary's own files count as authority-resource denials.
+  const session = verifiedScopedOwnerSession(options);
+  const observed = session?.boundary ?? resolveScopedBoundaryProjection(options);
   const { projection } = observed, boundary = projection.ownership;
   const identity = projection.owners.find((entry) => entry.owner === owner);
   const limits = boundary.units.find((entry) => entry.owner === owner && entry.unit === unit);
@@ -141,9 +144,10 @@ export function inspectScopedPaths(options = {}) {
   checkAuthority();
   for (const entry of observations) if (scopeJson(snapshot(entry.path)) !== scopeJson(entry)) fail('target snapshot changed');
   checkAuthority();
+  session?.verify();
   return { owner, unit, kind: limits.kind, boundary_satisfied: paths.every((entry) => entry.boundary_satisfied), paths,
     read_set: observed.read_set, target_read_set: scopeSet(observations),
-    host_units: declaration.host_units || {}, requires_legacy_base: boundary.requires_legacy_base,
+    host_units: session ? { ...declaration.host_units } : declaration.host_units || {}, requires_legacy_base: boundary.requires_legacy_base,
     permission_evaluated: false,
     required_checks: ['Actual profile and input coverage', 'Operative Decision/uncertainty scope',
       'Every responsible owner and surface host', 'Complete canonical authority namespace and immutable original Git before/after bytes and modes'],

@@ -14,7 +14,9 @@ import { COMPONENT_MAPPING_COLUMNS, MAPPING_PROVENANCE_COLUMNS } from './mapping
 import { buildReconciliationTargetIndex } from './reconciliation-target-index.mjs';
 import { resolveScopedBindingBasis } from './scoped-work-basis.mjs';
 import { resolveScopedUncertaintyBindingBasis } from './scoped-work-uncertainty-scopes.mjs';
-import { prepareScopedWork, cleanupScopedWork, publicScopedEnvelope, isScopedWorkDocument, evaluateScopedGit,
+import { inspectScopedSnapshotWorkRequests } from './scoped-work-composition.mjs';
+import { collectInputArtifacts } from './input-artifact.mjs';
+import { prepareScopedWork, baselineArtifactIndex, cleanupScopedWork, publicScopedEnvelope, isScopedWorkDocument, evaluateScopedGit,
   scopedPacketEnvelope, renderScopedPacketMarkdown, assertScopedPacketMatches } from './scoped-work-execution.mjs';
 
 const SURFACE = 'surface:RESULT-PANEL', MEMBERS = ['RESULT-001', 'RESULT-002'];
@@ -671,7 +673,9 @@ test('W13: missing, foreign or stale Decision scopes deny scoped work; no scope 
     basis_digest: `sha256:${'0'.repeat(64)}`, approval_ref: 'review:synthetic-only', ...fields }] } });
   const outcome = (scopes, message) => {
     home(scopes); r.commit(message);
-    const env = publicScopedEnvelope(r.prepare(t, r.request(hostRequest())));
+    const preflight = r.prepare(t, r.request(hostRequest()));
+    compareIndependent(preflight);
+    const env = publicScopedEnvelope(preflight);
     return { ready: env.ready, codes: env.denials.map((entry) => entry.code), legacy: env.legacy_readiness[owner] };
   };
   r.edit('screen-1.md', ({ fm }) => { fm.decision_refs = ['D-ONE']; });
@@ -759,9 +763,73 @@ test('#262: a Conflict named for an adopted host denies it until a current bindi
   assert.deepEqual(narrowed(current).map((entry) => entry.slice(0, entry.indexOf(';'))),
     [`Uncertainty scope ${uncertaintyRef} for ${owner} is narrowed by its canonical binding to blocks [] (approval_ref: review:synthetic-only)`]);
   // The host's own request lists it in the request evidence.
-  const direct = publicScopedEnvelope(r.prepare(t, r.request(hostRequest())));
+  const directWork = r.prepare(t, r.request(hostRequest()));
+  compareIndependent(directWork);
+  const direct = publicScopedEnvelope(directWork);
   assert.equal(direct.ready, true, JSON.stringify(direct.denials));
   assert.deepEqual(direct.requests[0].evidence.uncertainty_scopes,
     [{ uncertainty: uncertaintyRef, status: 'open', scope_source: 'current-canonical-declaration', blocking_units: [] }]);
   assert.deepEqual(narrowed(direct).length, 1);
+});
+
+// A standalone invocation on the same materialized files still does every
+// independent pass. Compare the entire nested result, not only ready/denied.
+function compareIndependent(preflight) {
+  const { baselineRoot, resources, composition, request } = preflight._context;
+  const docsDir = resources.docs.baseline;
+  const expected = inspectScopedSnapshotWorkRequests({
+    projectRoot: baselineRoot, kitRoot: KIT_ROOT, docsDir, srcDir: resources.src.baseline,
+    policyFile: resources.policy.baseline, policyOverlayFile: resources.policy_overlay.baseline,
+    layoutFile: resources.layout.baseline, manifestFile: resources.manifest.baseline,
+    registerFile: path.join(docsDir, '_meta/reconciliation-register.md'),
+    inputArtifacts: collectInputArtifacts(path.join(docsDir, 'inputs')),
+    targetIndex: baselineArtifactIndex(docsDir).targetIndex, request,
+  });
+  assert.deepEqual(composition, expected);
+  return composition;
+}
+
+test('owned execution keeps owner/host observations separate, even on shared targets', (t) => {
+  const r = repository(t);
+  const request = r.request([surfaceRequest(), { ...hostRequest()[0], targets: [{ path: PANEL, change: 'M' }] }]);
+  const out = compareIndependent(r.prepare(t, request));
+  assert.equal(out.ready, false);
+  assert.equal(out.shared_targets[0].allowed, false);
+  const surface = out.requests.find((entry) => entry.owner === SURFACE);
+  assert.equal(surface.hosts_satisfied, true);
+  const hosts = surface.owner_result.path_policy.host_units;
+  assert.equal(hosts['RESULT-001'], 'known');
+  hosts['RESULT-001'] = 'caller-edit';
+  assert.equal(surface.owner_result.host_units['RESULT-001'], 'caller-edit', 'retain original local result aliases');
+  assert.equal(compareIndependent(r.prepare(t)).ready, true);
+});
+
+for (const present of [false, true]) test(`owned execution rechecks ${present ? 'private register evidence' : 'sibling register absence'} during path inspection`, (t) => {
+  const r = repository(t);
+  if (present) r.visual();
+  else {
+    r.put(`${DOCS}/inputs/sibling.md`, md({ input_id: COPY_INPUT, input_type: 'meeting', source_type: 'meeting',
+      source_ref: 'meeting:sibling', captured_at: '2026-09-22T00:00:00Z', captured_by: 'test', status: 'captured',
+      affected_domains: ['result'], affected_screens: ['RESULT-001'] }, '## Extracted Facts\n- Sibling.'));
+    r.edit('screen-1.md', ({ fm }) => fm.work_execution.units.push({ id: 'later', kind: 'behavior',
+      contracts: ['artifact:RULES-1#later'], sources: [] }));
+    r.edit('rules-1.md', (doc) => { doc.body += `\n\n## Later\nSee input:${COPY_INPUT}#extracted-facts/01`; });
+  }
+  r.commit('private observation before paths');
+  const work = r.request(hostRequest());
+  const out = compareIndependent(r.prepare(t, work));
+  const relative = `${DOCS}/${present ? 'inputs/input-2.md' : '_meta/reconciliation-register.md'}`;
+  assert.equal(out.read_set.some((entry) => entry.file === relative), false);
+  let changed = false;
+  const open = fs.openSync, target = ENTRY('RESULT-001');
+  t.mock.method(fs, 'openSync', function (file, ...args) {
+    if (!changed && typeof file === 'string' && file.endsWith('/' + target) &&
+        file !== path.join(r.root, target) && new Error().stack.includes('scoped-work-paths.mjs')) {
+      changed = true;
+      fs.appendFileSync(path.join(file.slice(0, -target.length), relative), '\nChanged after profile.');
+    }
+    return open.call(this, file, ...args);
+  });
+  assert.throws(() => r.prepare(t, work), present ? /input evidence changed/ : /register appeared/);
+  assert.ok(changed);
 });

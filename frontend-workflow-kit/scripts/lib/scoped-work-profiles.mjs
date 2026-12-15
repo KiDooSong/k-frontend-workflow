@@ -4,6 +4,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { splitFrontmatter } from './util.mjs';
+import { verifiedScopedOwnerSession } from './scoped-work-composition.mjs';
 import { canonicalRepositoryPath } from './artifact-path.mjs';
 import { readCurrentBytes, hashBytes, ownerParts } from './current-work-request.mjs';
 import { decodeGitUtf8 } from './visual-refresh-git-objects.mjs';
@@ -29,8 +30,8 @@ export function inspectScopedProfile(options = {}) {
   return inspectProfile(options, false);
 }
 
-// Internal owned-baseline entry. Reuse unit facts only inside this profile's
-// applicability calculation; source/coverage/API checks remain independent.
+// Internal owned-baseline entry. Only the enclosing immutable owner can
+// also reuse its applicability; strict source/coverage/API checks remain local.
 export function inspectScopedSnapshotProfile(options = {}) {
   return inspectProfile(options, true);
 }
@@ -86,7 +87,7 @@ function inspectProfile(options, snapshot) {
     }
     return union(result);
   }
-  const session = snapshot ? createScopedSnapshotApplicabilitySession(options) : null;
+  const session = snapshot ? verifiedScopedOwnerSession(options) ?? createScopedSnapshotApplicabilitySession(options) : null;
   const observed = session ? session.resolved : resolveScopedApplicabilityProjection(options); audit(observed.read_set);
   const { projection } = observed;
   const declared = projection.units.find((entry) => entry.owner === owner && entry.declaration.id === unit)?.declaration;
